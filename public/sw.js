@@ -1,5 +1,5 @@
 // App-Hülle und letzter Datenstand für unterwegs. Geschrieben wird immer online.
-const SHELL = 'shell-v3';
+const SHELL = 'shell-v4';
 const DATA = 'data-v1';
 
 self.addEventListener('install', (e) => {
@@ -37,7 +37,8 @@ self.addEventListener('fetch', (e) => {
       const hit = await c.match(e.request);
       if (hit) return hit;
       const res = await fetch(e.request);
-      if (res.ok) await c.put(e.request, res.clone());
+      // Kurz nach einem Deploy kommt für neue Dateien manchmal noch die Startseite zurück: nie speichern.
+      if (res.ok && !res.headers.get('content-type')?.includes('text/html')) await c.put(e.request, res.clone());
       return res;
     }));
   }
