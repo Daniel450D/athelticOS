@@ -147,6 +147,10 @@ input { min-width: 0; max-width: 100%; }
 .sheet .content { overflow-y: auto; padding: 4px 22px calc(28px + env(safe-area-inset-bottom)); display: grid; gap: 22px; overscroll-behavior: contain; } .sheet .content > * { min-width: 0; }
 .steps li { display: grid; grid-template-columns: 92px 1fr; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); } .steps li:first-child { border: 0; padding-top: 0; }
 .steps b { font-weight: 600; }
+.ex { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; } .ex > span:last-child { min-width: 0; line-height: 1.35; } .ex .small { display: block; text-decoration: underline; text-underline-offset: 3px; }
+.pic { flex: none; width: 78px; height: 64px; border-radius: 14px; background: #ffffff12; padding: 5px; } .pic svg { width: 100%; height: 100%; display: block; }
+.guide { grid-column: 1 / -1; display: grid; gap: 12px; padding-bottom: 6px; } .guide ol { display: grid; gap: 8px; margin: 0; padding-left: 1.3em; list-style: decimal; } .guide ol li { display: list-item; border: 0; padding: 0; }
+.frames { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .frames figure { margin: 0; border-radius: 18px; background: #ffffff12; padding: 10px 8px; display: grid; gap: 6px; align-content: space-between; text-align: center; } .frames svg { width: 100%; height: 150px; } .frames .wrong { box-shadow: inset 0 0 0 1.5px #ff9a94aa; } .frames .wrong figcaption { color: #ffb4af; }
 
 /* Formulare */
 form { display: grid; gap: 18px; }

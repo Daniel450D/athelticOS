@@ -5,6 +5,7 @@ import { fmtDuration } from '../../shared/metrics.ts';
 import { dayAllows, ruleText, type Session } from '../../shared/types.ts';
 import { roster, suits, workDay } from '../../shared/shifts.ts';
 import { clash, rebalance, type Move } from '../../shared/rebalance.ts';
+import { Steps } from '../ui/Exercise.tsx';
 import { FuelView } from '../ui/Fuel.tsx';
 import { FeelPick, Sheet, useData } from '../ui/kit.tsx';
 
@@ -22,7 +23,7 @@ export function SessionSheet({ session, onClose }: { session: Session | null; on
     <Sheet open={!!session} title={s.title} sub={`${fmtLong(s.date)}${s.slot === 'race' ? '' : `, ${fmtDuration(s.minutes * 60)}`}`} onClose={onClose}>
       {done && <p>Erledigt mit „{done.name}“, {fmtDuration(done.seconds)}.</p>}
       {s.status === 'done' && s.slot !== 'race' && <div className="stack"><h3>Wie war’s?</h3><FeelPick s={s} /><p className="soft small">Danach richtet sich, wie viel in den nächsten Tagen ansteht.</p></div>}
-      {!move && <><ol className="steps">{s.steps.map((x, i) => <li key={i}><b className="num">{x.label}</b><span className="soft">{x.detail}</span></li>)}</ol>
+      {!move && <><Steps key={s.key} steps={s.steps} />
       <div className="stack"><h3>Ernährung</h3><FuelView fuel={fuelFor(s, data.weights.at(-1)?.kg ?? null)} date={s.date} /></div></>}
       {s.slot !== 'race' && (move
         ? <Rearrange s={s} onBack={() => setMove(false)} onDone={onClose} />
