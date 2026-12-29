@@ -74,7 +74,7 @@ export function FormChart({ days }: { days: FormDay[] }) {
         {(w, a) => <>
           {[0, max / 2, max].map((v) => <g key={v}><line x1={L} x2={w} y1={y(v)} y2={y(v)} stroke="var(--line)" /><text x={0} y={y(v) + 4}>{fmtNum(v, 0)}</text></g>)}
           {([['fatigue', '--run'], ['fitness', '--swim']] as const).map(([k, c]) => <motion.path key={k} d={path(days.map((d, i) => [xOf(i, w), y(d[k])]))} fill="none" stroke={`var(${c})`} strokeWidth={2} strokeLinejoin="round" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 1.1, ease: 'easeOut' }} />)}
-          {a !== null && <><line x1={xOf(a, w)} x2={xOf(a, w)} y1={T} y2={H - B} stroke="var(--soft)" />{(['fatigue', 'fitness'] as const).map((k) => <circle key={k} cx={xOf(a, w)} cy={y(days[a][k])} r={5} fill={k === 'fitness' ? 'var(--swim)' : 'var(--run)'} stroke="var(--surface)" strokeWidth={2} />)}</>}
+          {a !== null && <><line x1={xOf(a, w)} x2={xOf(a, w)} y1={T} y2={H - B} stroke="var(--soft)" />{(['fatigue', 'fitness'] as const).map((k) => <circle key={k} cx={xOf(a, w)} cy={y(days[a][k])} r={5} fill={k === 'fitness' ? 'var(--swim)' : 'var(--run)'} stroke="var(--solid)" strokeWidth={2} />)}</>}
           {days.map((d, i) => (d.date.endsWith('-01') && xOf(i, w) < w - 14 ? <text key={d.date} x={xOf(i, w)} y={H - 4} textAnchor="middle">{monthShort(d.date)}</text> : null))}
         </>}
       </Plot>
@@ -96,8 +96,8 @@ export function WeightChart({ rows, target }: { rows: Weight[]; target: number |
           {[lo, (lo + hi) / 2, hi].map((v) => <g key={v}><line x1={LW} x2={w} y1={y(v)} y2={y(v)} stroke="var(--line)" /><text x={0} y={y(v) + 4}>{fmtNum(v, v % 1 ? 1 : 0)}</text></g>)}
           {target && <><line x1={LW} x2={w} y1={y(target)} y2={y(target)} stroke="var(--soft)" strokeWidth={1.5} strokeDasharray="6 4" /><text x={w} y={y(target) - 6} textAnchor="end">Ziel {fmtNum(target)}</text></>}
           <motion.path d={path(rows.map((r, i) => [xOf(i, w), y(r.kg)]))} fill="none" stroke="var(--foam)" strokeWidth={2} strokeLinejoin="round" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 1 }} />
-          {rows.length <= 20 && rows.map((r, i) => <circle key={r.date} cx={xOf(i, w)} cy={y(r.kg)} r={4} fill="var(--foam)" stroke="var(--surface)" strokeWidth={2} />)}
-          {a !== null && <circle cx={xOf(a, w)} cy={y(rows[a].kg)} r={6} fill="var(--foam)" stroke="var(--surface)" strokeWidth={2} />}
+          {rows.length <= 20 && rows.map((r, i) => <circle key={r.date} cx={xOf(i, w)} cy={y(r.kg)} r={4} fill="var(--foam)" stroke="var(--solid)" strokeWidth={2} />)}
+          {a !== null && <circle cx={xOf(a, w)} cy={y(rows[a].kg)} r={6} fill="var(--foam)" stroke="var(--solid)" strokeWidth={2} />}
           <text x={LW} y={H - 4}>{fmtDay(rows[0].date)}</text>{rows.length > 1 && <text x={w} y={H - 4} textAnchor="end">{fmtDay(rows.at(-1)!.date)}</text>}
         </>}
       </Plot>

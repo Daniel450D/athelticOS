@@ -90,3 +90,9 @@ export const fmtDuration = (sec: number) => {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} h`;
 };
 export const fmtNum = (n: number, digits = 1) => n.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+/** Form als Wert von 0 bis 100: 70 heißt, Belastung und Erholung halten sich die Waage. */
+export const formScore = (d: FormDay) => Math.round(Math.min(100, Math.max(5, 70 + (100 * d.form) / Math.max(d.fitness, 10))));
+export const formText = (s: number): [string, string] =>
+  s >= 90 ? ['Du bist frisch.', 'Ein guter Zeitpunkt für einen Wettkampf oder den nächsten Belastungsblock.'] : s >= 50 ? ['Im Gleichgewicht.', 'Trainiere weiter nach Plan.']
+    : s >= 35 ? ['Die Belastung wirkt.', 'Heute nichts obendrauf.'] : ['Du bist müde.', 'Plane ruhige Tage ein.'];

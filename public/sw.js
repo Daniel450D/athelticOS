@@ -1,9 +1,9 @@
 // App-Hülle und letzter Datenstand für unterwegs. Geschrieben wird immer online.
-const SHELL = 'shell-v1';
+const SHELL = 'shell-v2';
 const DATA = 'data-v1';
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon.svg'])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon.svg', '/bergsee.webp'])).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== SHELL && k !== DATA).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
@@ -31,7 +31,7 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(networkFirst(e.request, DATA, url.pathname));
   } else if (e.request.mode === 'navigate') {
     e.respondWith(networkFirst(e.request, SHELL, '/'));
-  } else if (url.pathname.startsWith('/assets/')) {
+  } else if (url.pathname.startsWith('/assets/') || url.pathname === '/bergsee.webp') {
     // Dateinamen enthalten einen Hash und ändern ihren Inhalt nie.
     e.respondWith(caches.open(SHELL).then(async (c) => {
       const hit = await c.match(e.request);

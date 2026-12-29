@@ -5,6 +5,7 @@ import type { ProfileData, Session } from '../shared/types.ts';
 import { api, ApiError, call } from './lib/api.ts';
 import { busyDays } from './lib/calendar.ts';
 import { Icon, I } from './ui/icons.tsx';
+import { Backdrop } from './ui/Backdrop.tsx';
 import { DataCtx } from './ui/kit.tsx';
 import { Gate } from './screens/Gate.tsx';
 import { People } from './screens/People.tsx';
@@ -37,6 +38,10 @@ export function App() {
   }, [boot]);
   const out = useCallback(() => { location.hash = ''; navigator.serviceWorker?.controller?.postMessage('clear'); setPhase('login'); }, []);
 
+  const screen = phase === 'in' && route.id ? route.tab : 'start';
+  return <><Backdrop view={screen} />{view()}</>;
+
+  function view() {
   if (phase === 'load') return <main className="gate" aria-busy="true"><p className="soft" style={{ textAlign: 'center' }}>Einen Moment …</p></main>;
   if (phase === 'error') return <main className="gate"><h1>Keine Verbindung</h1><p className="soft">Die App erreicht den Server gerade nicht.</p><button className="btn main" onClick={boot}>Noch einmal versuchen</button></main>;
   if (phase !== 'in') return <Gate setup={phase === 'setup'} onDone={boot} />;
@@ -50,6 +55,7 @@ export function App() {
       </AnimatePresence>
     </>
   );
+  }
 }
 
 function Profile({ id, tab, onAuthLost }: { id: string; tab: string; onAuthLost: () => void }) {
@@ -82,7 +88,10 @@ function Profile({ id, tab, onAuthLost }: { id: string; tab: string; onAuthLost:
     const v = () => { if (!document.hidden) refresh(true); };
     document.addEventListener('visibilitychange', v); return () => document.removeEventListener('visibilitychange', v);
   }, [refresh]);
-  useEffect(() => { scrollTo(0, 0); }, [tab, !data]);
+  // Beim Wechsel blenden die Karten erst aus, kurz ist nur das Bild zu sehen.
+  const [shown, setShown] = useState(tab);
+  useEffect(() => { if (shown === tab) return; const t = window.setTimeout(() => setShown(tab), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200); return () => clearTimeout(t); }, [tab, shown]);
+  useEffect(() => { scrollTo(0, 0); }, [shown, !data]);
 
   const send = useCallback(async (method: string, path: string, body?: unknown, done?: string) => {
     try { setData(await call<ProfileData>(method, `profiles/${id}${path}`, body)); if (done) toast(done); return true; }
@@ -91,12 +100,12 @@ function Profile({ id, tab, onAuthLost }: { id: string; tab: string; onAuthLost:
 
   if (fail) return <main className="gate"><h1>Das hat nicht geklappt</h1><p className="soft">{fail}</p><button className="btn main" onClick={() => refresh()}>Noch einmal versuchen</button><button className="btn line" onClick={leave}>Zur Auswahl</button></main>;
   if (!data) return <main className="gate" aria-busy="true"><p className="soft" style={{ textAlign: 'center' }}>Dein Plan wird geladen …</p></main>;
-  const Screen = SCREENS[tab]; const go = (t: string) => { location.hash = `/${id}/${t}`; };
+  const Screen = SCREENS[shown]; const go = (t: string) => { location.hash = `/${id}/${t}`; };
   return (
     <DataCtx.Provider value={{ data, today, send, setData, toast, go, leave, openSession: setOpen, openSettings: () => setSettings(true) }}>
-      <main className="shell" key={tab}><Screen /></main>
+      <main className={shown === tab ? 'shell' : 'shell leaving'} key={shown}><Screen /></main>
       <nav className="tabs" aria-label="Bereiche">
-        {TABS.map(([t, l, i]) => <button key={t} aria-current={t === tab ? 'page' : undefined} onClick={() => (t === tab ? scrollTo({ top: 0, behavior: 'smooth' }) : go(t))}>{t === tab && <motion.span layoutId="pill" className="pill" />}<I n={i} size={22} />{l}</button>)}
+        {TABS.map(([t, l, i]) => <button key={t} aria-current={t === tab ? 'page' : undefined} onClick={() => (t === tab ? scrollTo({ top: 0, behavior: 'smooth' }) : go(t))}>{t === tab && <motion.span layoutId="pill" className="pill" />}<I n={i} size={21} />{t === tab ? l : <span className="sr">{l}</span>}</button>)}
       </nav>
       <SessionSheet session={open} onClose={() => setOpen(null)} />
       <Settings open={settings} onClose={() => setSettings(false)} onLogout={async () => { try { await call('POST', 'logout'); onAuthLost(); } catch (e) { toast((e as Error).message); } }} />

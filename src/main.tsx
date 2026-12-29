@@ -1,4 +1,4 @@
-import '@fontsource-variable/archivo/wdth.css';
+import '@fontsource-variable/geist/wght.css';
 import './styles.css';
 import { MotionConfig } from 'motion/react';
 import { createRoot } from 'react-dom/client';

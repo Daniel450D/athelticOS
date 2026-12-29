@@ -10,7 +10,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@fontsource-variable/archivo": "^6.0.1",
+    "@fontsource-variable/geist": "^6.0.1",
     "@garmin/fitsdk": "^21.223.0",
     "ical.js": "^2.2.1",
     "motion": "^15.0.3",

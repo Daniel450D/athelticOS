@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { addDays, fmtDay, monday, WD_LONG, weekday } from '../../shared/dates.ts';
 import { fmtDuration, fmtNum } from '../../shared/metrics.ts';
 import { PHASE_NAME, SPORTS, SPORT_NAME, type PlanWeek } from '../../shared/types.ts';
+import { Headline } from '../ui/glass.tsx';
 import { I } from '../ui/icons.tsx';
 import { color, Field, SessionRow, Sheet, useData } from '../ui/kit.tsx';
 import { SeasonWave } from '../ui/SeasonWave.tsx';
@@ -20,12 +21,13 @@ export function Plan() {
   const { data, today, send, openSession } = useData();
   const cur = monday(today); const [open, setOpen] = useState(cur); const [block, setBlock] = useState(false);
   const weeks = data.weeks.filter((w) => w.start >= cur);
-  const list = useRef<HTMLUListElement>(null);
+  const list = useRef<HTMLUListElement>(null); const now = weeks[0]?.start === cur ? weeks[0] : undefined;
+  const hours = (w: PlanWeek) => data.sessions.filter((s) => s.date >= w.start && s.date <= addDays(w.start, 6) && s.slot !== 'race').reduce((t, s) => t + s.minutes, 0) / 60;
   const pick = (s: string) => { if (s < cur) return; setOpen(s); setTimeout(() => list.current?.querySelector(`[data-w="${s}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60); };
   return (
     <>
-      <div className="page-head"><h1>Dein Plan</h1><button className="btn line" onClick={() => setBlock(true)}>Keine Zeit</button></div>
-      <p className="soft">Drei Wochen steigern, eine Woche erholen. Tippe auf eine Woche in der Welle.</p>
+      <Headline over="Drei Wochen steigern, eine Woche erholen" a={now ? `${kind(now).replace(' von ', '\u00a0von\u00a0')}.` : 'Dein Plan.'} b={now ? `${fmtNum(hours(now))}\u00a0Stunden stehen an.` : undefined} facts={[now && PHASE_NAME[now.phase], data.races.some((r) => r.date >= today) && `${data.races.filter((r) => r.date >= today).length} Wettkämpfe im Plan`.replace(/^1 Wettkämpfe/, '1 Wettkampf')]} />
+      <button className="btn" style={{ marginBottom: 14 }} onClick={() => setBlock(true)}>Tage sperren</button>
       <SeasonWave weeks={data.weeks} races={data.races} today={today} active={open} onPick={pick} />
       <ul className="stack" ref={list} style={{ marginTop: 10 }}>
         {weeks.map((w) => {
@@ -39,7 +41,7 @@ export function Plan() {
               <span className="mix" role="img" aria-label={SPORTS.map((s) => `${SPORT_NAME[s]} ${fmtDuration(sum(s) * 60)}`).join(', ')}>{SPORTS.map((s) => (sum(s) ? <i key={s} style={{ ...color(s), flex: sum(s) }} /> : null))}</span>
             </button>
             <AnimatePresence initial={false}>{is && <motion.div key="d" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.32, ease: [0.3, 0.9, 0.3, 1] }} style={{ overflow: 'hidden' }}>
-              <div className="stack" style={{ padding: '18px 0 14px' }}>{days.map((d) => { const l = ses.filter((s) => s.date === d); const b = data.blocks.filter((x) => x.date === d); if (d < today && !l.length) return null;
+              <div className="panel stack" style={{ margin: '8px 0' }}>{days.map((d) => { const l = ses.filter((s) => s.date === d); const b = data.blocks.filter((x) => x.date === d); if (d < today && !l.length) return null;
                 return <div key={d} className="stack" style={{ gap: 8 }}><div className="between small"><span style={{ fontWeight: 600 }}>{WD_LONG[weekday(d)]}</span><span className="soft">{fmtDay(d)}</span></div>
                   {b.map((x) => <div key={x.id} className="between small soft"><span>{x.label}</span>{x.source === 'manuell' && <button style={{ textDecoration: 'underline', minHeight: 32 }} onClick={() => send('DELETE', `/blocks/${x.id}`, {}, 'Tag wieder frei. Der Plan ist angepasst.')}>Aufheben</button>}</div>)}
                   {l.map((s) => <SessionRow key={s.key} s={s} onOpen={() => openSession(s)} />)}{!l.length && !b.length && <p className="soft small">Frei</p>}</div>; })}</div>

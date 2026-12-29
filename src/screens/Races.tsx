@@ -2,16 +2,18 @@ import { motion, useScroll, useTransform, type MotionValue } from 'motion/react'
 import { useRef, useState } from 'react';
 import { addDays, diffDays, fmtLong } from '../../shared/dates.ts';
 import { RACE_DIST, RACE_NAME, type Priority, type Race, type RaceType } from '../../shared/types.ts';
+import { Big, Count, Headline } from '../ui/glass.tsx';
 import { Field, Seg, Sheet, useData } from '../ui/kit.tsx';
 
 const PRIO: Record<Priority, string> = { A: 'Hauptziel', B: 'Zwischenziel', C: 'Aus dem Training' };
 
 /** Karten stapeln sich beim Scrollen: das nächste Rennen schiebt sich über das vorige. */
-function Card({ r, i, n, progress, today, onOpen }: { r: Race; i: number; n: number; progress: MotionValue<number>; today: string; onOpen: () => void }) {
-  const scale = useTransform(progress, [i / n, 1], [1, 1 - (n - 1 - i) * 0.05]); const d = diffDays(today, r.date);
+function Card({ r, i, n, progress, today, start, onOpen }: { start: string; r: Race; i: number; n: number; progress: MotionValue<number>; today: string; onOpen: () => void }) {
+  const scale = useTransform(progress, [i / n, 1], [1, 1 - (n - 1 - i) * 0.05]); const d = diffDays(today, r.date); const way = Math.min(1, Math.max(0, diffDays(start, today) / Math.max(1, diffDays(start, r.date))));
   return <li className="pinned" style={{ top: 24 + i * 14 }}><motion.button className="race" style={{ scale }} onClick={onOpen}>
-    <span className="between" style={{ alignItems: 'start' }}><span><span className="wide" style={{ fontSize: '1.4rem', fontWeight: 600, lineHeight: 1.15, display: 'block' }}>{r.name}</span><span className="soft">{fmtLong(r.date)}{r.location ? `, ${r.location}` : ''}</span></span><span className="soft small" style={{ whiteSpace: 'nowrap', paddingTop: 5 }}>{PRIO[r.priority]}</span></span>
-    <span className="between" style={{ alignItems: 'end' }}><span><span style={{ display: 'block', fontWeight: 600 }}>{RACE_NAME[r.type]}</span><span className="soft">{RACE_DIST[r.type]}{r.goal ? `, Ziel ${r.goal}` : ''}</span></span><span style={{ textAlign: 'right' }}><span className="n num" style={{ display: 'block' }}>{d}</span><span className="soft small">{d === 1 ? 'Tag' : 'Tage'}</span></span></span>
+    <span className="between" style={{ alignItems: 'start' }}><span><span style={{ fontSize: '1.1rem', fontWeight: 500, display: 'block' }}>{r.name}</span><span className="soft">{fmtLong(r.date)}{r.location ? `, ${r.location}` : ''}</span></span><span className="pill">{PRIO[r.priority]}</span></span>
+    <span className="num"><Big unit={d === 1 ? 'Tag' : 'Tage'}><Count v={d} /></Big></span>
+    <span><span className="between small" style={{ marginBottom: 7 }}><span>{RACE_NAME[r.type]}</span><span className="soft">{r.goal ? `Ziel ${r.goal}` : RACE_DIST[r.type]}</span></span><span className="bar"><motion.i initial={{ scaleX: 0 }} animate={{ scaleX: way }} transition={{ delay: 0.5, duration: 0.9, ease: [0.16, 0.8, 0.3, 1] }} /></span><span className="soft small" style={{ display: 'block', marginTop: 7 }}>{Math.round(way * 100)} % der Vorbereitung liegen hinter dir</span></span>
   </motion.button></li>;
 }
 
@@ -21,9 +23,10 @@ export function Races() {
   const next = data.races.filter((r) => r.date >= today); const past = data.races.filter((r) => r.date < today).reverse();
   return (
     <>
-      <div className="page-head"><h1>Wettkämpfe</h1>{next.length > 0 && <button className="btn main" onClick={() => setEdit('new')}>Eintragen</button>}</div>
+      <Headline over="Wettkämpfe" a={next[0] ? `${diffDays(today, next[0].date)} ${diffDays(today, next[0].date) === 1 ? 'Tag' : 'Tage'} bis ${next[0].name}.` : 'Noch kein Ziel.'} b={next[0] ? (next[0].goal ? `Das Ziel ist ${next[0].goal}.` : next.length > 1 ? `Danach: ${next[1].name}.` : `${PRIO[next[0].priority]} der Saison.`) : 'Trag deinen Wettkampf ein.'} />
+      {next.length > 0 && <button className="btn main" onClick={() => setEdit('new')}>Wettkampf eintragen</button>}
       {!next.length && <div className="panel stack" style={{ marginTop: 14 }}><h2>Worauf trainierst du?</h2><p className="soft">Trage einen oder mehrere Wettkämpfe ein. Der Plan baut sich darauf auf, mit Tapering vor jedem Hauptziel.</p><button className="btn main" onClick={() => setEdit('new')}>Wettkampf eintragen</button></div>}
-      <ul className="stack" ref={list} style={{ marginTop: 18, paddingBottom: next.length > 1 ? `${Math.min(45, next.length * 15)}vh` : 0 }}>{next.map((r, i) => <Card key={r.id} r={r} i={i} n={next.length} progress={scrollYProgress} today={today} onOpen={() => setEdit(r)} />)}</ul>
+      <ul className="stack" ref={list} style={{ marginTop: 18, paddingBottom: next.length > 1 ? `${Math.min(45, next.length * 15)}vh` : 0 }}>{next.map((r, i) => <Card key={r.id} r={r} i={i} n={next.length} progress={scrollYProgress} today={today} start={data.profile.cycle_start} onOpen={() => setEdit(r)} />)}</ul>
       {!!past.length && <section className="section"><header><h2>Geschafft</h2></header><ul className="list">{past.map((r) => <li key={r.id}><button className="between" style={{ width: '100%', minHeight: 44 }} onClick={() => setEdit(r)}><span>{r.name}</span><span className="soft">{fmtLong(r.date).split(', ')[1]} {r.date.slice(0, 4)}</span></button></li>)}</ul></section>}
       <Sheet open={!!edit} title={edit === 'new' || !edit ? 'Neuer Wettkampf' : 'Wettkampf bearbeiten'} onClose={() => setEdit(null)}>{edit && <Form key={edit === 'new' ? 'new' : edit.id} r={edit === 'new' ? null : edit} onClose={() => setEdit(null)} />}</Sheet>
     </>

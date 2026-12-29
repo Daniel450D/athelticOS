@@ -1,12 +1,12 @@
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useState } from 'react';
-import { diffDays, fmtDay, todayIn } from '../../shared/dates.ts';
+import { diffDays, fmtDay, fmtLong, todayIn } from '../../shared/dates.ts';
 import { fmtNum } from '../../shared/metrics.ts';
 import type { ProfileData, ProfileSummary } from '../../shared/types.ts';
 import { api, ApiError, call } from '../lib/api.ts';
 import { ProfileForm } from './ProfileForm.tsx';
 import { Sheet } from '../ui/kit.tsx';
-import { Water } from '../ui/Water.tsx';
+import { Count, Headline } from '../ui/glass.tsx';
 
 export function People({ onOpen, onAuthLost }: { onOpen: (id: string) => void; onAuthLost: () => void }) {
   const [list, setList] = useState<ProfileSummary[] | null>(null); const [err, setErr] = useState(''); const [add, setAdd] = useState(false);
@@ -15,7 +15,7 @@ export function People({ onOpen, onAuthLost }: { onOpen: (id: string) => void; o
   const today = todayIn();
   return (
     <main className="people">
-      <h1>{list?.length === 0 ? 'Wer trainiert hier?' : 'Wer trainiert heute?'}</h1>
+      <Headline over={fmtLong(today)} a={list?.length === 0 ? 'Wer trainiert hier?' : 'Wer trainiert heute?'} b={list?.length ? 'Wähle dein Profil.' : undefined} />
       {err && <div className="stack"><p className="err" role="alert">{err}</p><button className="btn" onClick={load}>Noch einmal versuchen</button></div>}
       {list?.length === 0 && <p className="soft">Lege für jedes Familienmitglied ein Profil an. Ihr seht gegenseitig eure Pläne und Fortschritte.</p>}
       {!!list?.length && <ul>
@@ -23,14 +23,14 @@ export function People({ onOpen, onAuthLost }: { onOpen: (id: string) => void; o
           const h = p.week_seconds / 3600; const goal = p.week_planned_minutes / 60;
           return <motion.li key={p.profile.id} initial={{ y: 40, scale: 0.94 }} animate={{ y: 0, scale: 1 }} transition={{ delay: i * 0.07 }}>
             <motion.button className="person" whileTap={{ scale: 0.97 }} onClick={() => onOpen(p.profile.id)}>
-              <span className="water"><Water energy={Math.min(1, 0.25 + (goal ? h / goal : 0) * 0.6)} seed={i + 1} /></span>
-              <span className="body"><span><span className="name wide" style={{ display: 'block' }}>{p.profile.name}</span>
-                <span className="soft">{p.today.length ? `Heute: ${p.today.map((s) => s.title).join(', ')}` : 'Heute frei'}</span></span>
+              <span className="name wide">{p.profile.name}</span>
+                <span className="soft">{p.today.length ? `Heute: ${p.today.map((s) => s.title).join(', ')}` : 'Heute frei'}</span>
+                <span className="bar"><motion.i initial={{ scaleX: 0 }} animate={{ scaleX: goal ? Math.min(1, h / goal) : 0 }} transition={{ delay: 0.3 + i * 0.1, duration: 0.8 }} /></span>
                 <dl className="facts num">
-                  <div><dt>Diese Woche</dt><dd>{fmtNum(h)} von {fmtNum(goal, 0)} h</dd></div>
+                  <div><dt>Diese Woche</dt><dd><Count v={h} digits={1} /> von {fmtNum(goal, 0)} h</dd></div>
                   <div><dt>Gewicht</dt><dd>{p.weight ? `${fmtNum(p.weight.kg)} kg` : 'Offen'}</dd></div>
                   <div><dt>{p.next_race ? fmtDay(p.next_race.date) : 'Wettkampf'}</dt><dd>{p.next_race ? (diffDays(today, p.next_race.date) === 0 ? 'Heute' : `in ${diffDays(today, p.next_race.date)} T.`) : 'Offen'}</dd></div>
-                </dl></span>
+                </dl>
             </motion.button></motion.li>;
         })}</ul>}
       {list && <button className={`btn ${list.length ? 'line' : 'main'}`} style={{ alignSelf: 'center' }} onClick={() => setAdd(true)}>{list.length ? 'Weiteres Profil anlegen' : 'Erstes Profil anlegen'}</button>}
