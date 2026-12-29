@@ -176,3 +176,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: .82rem; backgroun
 .offline { background: #0c1a38; text-align: center; font-size: .875rem; padding: calc(6px + env(safe-area-inset-top)) 16px 6px; }
 @media (prefers-reduced-motion: reduce) { .btn { transition: none; } .shell .panel, .shell .headline, .shell .season, .shell :is(.week, .race, .bar-top, .seg, .btn, h2) { animation: none; } }
 @media (max-height: 700px) { .headline.tall { padding-top: 0; } }
+.dishes { margin-top: 10px; } .dishes li { border-top: 1px solid var(--line); }
+.dishes summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 8px 0; cursor: pointer; list-style: none; line-height: 1.3; } .dishes summary::-webkit-details-marker { display: none; }
+.dishes summary .num { white-space: nowrap; } .dishes details p { padding-bottom: 12px; }
+.dishes summary .num::after { content: '+'; display: inline-block; width: 12px; margin-left: 8px; text-align: center; } .dishes details[open] .num::after { content: '−'; }

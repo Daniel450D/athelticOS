@@ -39,7 +39,7 @@ Dieses Repository ist öffentlich und enthält nur Code. Alle Trainings- und Gew
 - Ein Plan beginnt immer montags. Tage davor zählen nicht als verpasst.
 - Erledigte, ausgelassene und von Hand verschobene Einheiten bleiben beim Neuplanen erhalten.
 
-Die Logik steht in `shared/planner.ts`, die Einheiten in `shared/workouts.ts`, die Ernährung in `shared/fuel.ts`. Die Hinweise ersetzen keine ärztliche Beratung.
+Die Logik steht in `shared/planner.ts`, die Einheiten in `shared/workouts.ts`, die Ernährung in `shared/fuel.ts`, die Beispielgerichte in `shared/dishes.ts`. Die Hinweise ersetzen keine ärztliche Beratung.
 
 ## Entwicklung
 
