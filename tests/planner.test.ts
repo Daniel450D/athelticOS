@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { addDays, monday, weekday } from '../shared/dates.ts';
-import { buildSessions, buildWeeks, suggestBase } from '../shared/planner.ts';
+import { buildSessions, buildWeeks, raceSpec, suggestBase } from '../shared/planner.ts';
 import type { Race } from '../shared/types.ts';
 
 const today = '2026-12-29';
 const profile = { hours_base: 6, hours_max: 9, cycle_start: monday(today), level: 'fortgeschritten' as const, ftp: 230, hr_max: 186 };
-const race = (o: Partial<Race>): Race => ({ id: 'r1', profile_id: 'p', name: 'Rennen', date: '2027-06-20', type: 'olympic', priority: 'A', location: null, goal: null, ...o });
+const race = (o: Partial<Race>): Race => ({ id: 'r1', profile_id: 'p', name: 'Rennen', date: '2027-06-20', type: 'olympic', priority: 'A', location: null, goal: null, km: null, climb: null, ...o });
 const none = new Set<string>();
 
 describe('3+1-Rhythmus', () => {
@@ -82,6 +82,33 @@ describe('Wettkämpfe', () => {
       const s = buildSessions(profile, [r], none, today).filter((x) => x.date === addDays(r.date, -1));
       expect(s.filter((x) => ['longrun', 'longride', 'bikeq', 'runq'].includes(x.slot)), `${r.date} ${priority}`).toEqual([]);
     }
+  });
+});
+
+describe('Lauf- und Radziele', () => {
+  const hours = (o: Partial<Race>, sport: string) => buildSessions(profile, [race(o)], none, today).filter((x) => x.sport === sport && x.slot !== 'race' && x.date < '2027-05-01').reduce((t, x) => t + x.minutes, 0) / 60;
+  it('verschiebt das Gewicht auf die Sportart des Ziels, ohne eine andere zu streichen', () => {
+    const run = { type: 'runhalf' as const }; const bike = { type: 'bike' as const, km: 150, climb: 1500 };
+    expect(hours(run, 'run')).toBeGreaterThan(hours({}, 'run') * 1.2); expect(hours(bike, 'bike')).toBeGreaterThan(hours({}, 'bike') * 1.15);
+    for (const o of [run, bike]) for (const s of ['swim', 'bike', 'run', 'strength']) expect(hours(o, s), `${o.type} ${s}`).toBeGreaterThan(5);
+  });
+  it('hält Umfang, Ruhetage und Rhythmus auch hier ein', () => {
+    for (const o of [{ type: 'marathon' as const }, { type: 'run' as const, km: 60, climb: 2000 }, { type: 'bike' as const, km: 60 }, { type: 'bike' as const, km: 220, climb: 3000 }]) {
+      const r = [race(o)]; const s = buildSessions(profile, r, none, today);
+      expect(s.some((x) => x.slot === 'brick')).toBe(false);
+      for (const l of s.filter((x) => x.slot === 'longrun' && x.date < '2027-06-20')) expect(s.filter((x) => x.date === addDays(l.date, 1)).map((x) => x.slot)).toEqual(['recovery']);
+      for (const k of buildWeeks(profile, r, today).slice(1, 16)) {
+        const h = s.filter((x) => x.date >= k.start && x.date <= addDays(k.start, 6)).reduce((t, x) => t + x.minutes, 0) / 60;
+        expect(Math.abs(h - k.hours) / k.hours, `${JSON.stringify(o)} ${k.start}: ${h} statt ${k.hours}`).toBeLessThan(0.25);
+      }
+    }
+  });
+  it('schätzt freie Strecken aus Kilometern und Höhenmetern', () => {
+    expect(raceSpec({ type: 'run', km: 15, climb: 0 }).runCap).toBe(90); expect(raceSpec({ type: 'run', km: 25, climb: 1000 }).runCap).toBe(165);
+    expect(raceSpec({ type: 'bike', km: 200, climb: 3000 }).rideCap).toBeGreaterThan(raceSpec({ type: 'bike', km: 80, climb: 0 }).rideCap);
+  });
+  it('lässt einen Start aus dem Training die Gewichtung nicht ändern', () => {
+    expect(hours({ type: 'run10', priority: 'C' }, 'swim')).toBeGreaterThan(hours({ type: 'run10' }, 'swim'));
   });
 });
 

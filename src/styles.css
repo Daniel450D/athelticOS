@@ -149,7 +149,7 @@ form { display: grid; gap: 18px; }
 .field input:focus, .field select:focus { outline: 2px solid var(--foam); outline-offset: -1px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: end; } .pair > * { min-width: 0; }
 .seg { display: flex; padding: 4px; background: #0610268c; border: 1px solid var(--line); border-radius: 16px; }
-.seg button { flex: 1; min-height: 44px; border-radius: 12px; text-align: center; font-weight: 500; color: var(--soft); } .seg button[aria-pressed='true'] { background: #fff; color: var(--ink); }
+.seg button { flex: 1 1 auto; min-height: 44px; border-radius: 12px; text-align: center; font-weight: 500; color: var(--soft); } .seg button[aria-pressed='true'] { background: #fff; color: var(--ink); }
 .err { color: var(--bad); }
 
 /* Analyse */

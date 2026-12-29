@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   level TEXT NOT NULL, hours_max REAL NOT NULL, hours_base REAL NOT NULL, cycle_start TEXT NOT NULL,
   hr_max INTEGER, ftp INTEGER, calendar_url TEXT, calendar_synced TEXT, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS weights (profile_id TEXT NOT NULL, date TEXT NOT NULL, kg REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY (profile_id, date));
-CREATE TABLE IF NOT EXISTS races (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL, type TEXT NOT NULL, priority TEXT NOT NULL, location TEXT, goal TEXT);
+CREATE TABLE IF NOT EXISTS races (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL, type TEXT NOT NULL, priority TEXT NOT NULL, location TEXT, goal TEXT, km REAL, climb INTEGER);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL, sport TEXT NOT NULL,
   title TEXT NOT NULL, minutes INTEGER NOT NULL, intensity INTEGER NOT NULL, steps TEXT NOT NULL,
@@ -95,6 +95,7 @@ export class FamilyStore extends DurableObject {
   /** Ergänzt ältere Datenbanken. Jeder Schritt läuft genau einmal. */
   private migrate() {
     if (!this.one("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'feel'")) this.run('ALTER TABLE sessions ADD COLUMN feel INTEGER');
+    if (!this.one("SELECT 1 FROM pragma_table_info('races') WHERE name = 'km'")) { this.run('ALTER TABLE races ADD COLUMN km REAL'); this.run('ALTER TABLE races ADD COLUMN climb INTEGER'); }
     // Einmaliger Wunschstart: Vor dem 4. Januar 2027 angelegte Pläne beginnen an diesem Montag.
     const start = '2027-01-04';
     if (this.one("SELECT 1 FROM meta WHERE key = 'start-2027'")) return;
@@ -355,8 +356,11 @@ export class FamilyStore extends DurableObject {
     const types = Object.keys(RACE_SPEC) as Race['type'][];
     const d = date(b.date);
     if (d < addDays(this.today(), -400) || d > addDays(this.today(), 800)) bad('Das Datum liegt zu weit weg.');
-    this.run('INSERT INTO races VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET name=excluded.name, date=excluded.date, type=excluded.type, priority=excluded.priority, location=excluded.location, goal=excluded.goal',
-      id, p.id, text(b.name, 80, 'einen Namen für den Wettkampf'), d, oneOf(b.type, types, 'Die Distanz'), oneOf(b.priority, ['A', 'B', 'C'] as const, 'Die Priorität'), optText(b.location, 80), optText(b.goal, 80));
+    const type = oneOf(b.type, types, 'Die Distanz'); const free = type === 'run' || type === 'bike';
+    const km = free ? optNumber(b.km, 1, 1000, 'Die Strecke in km') : null; const climb = free ? optNumber(b.climb, 0, 20000, 'Die Höhenmeter') : null;
+    if (type === 'run' && !km) bad('Bitte die Strecke in Kilometern angeben.');
+    this.run('INSERT INTO races (id, profile_id, name, date, type, priority, location, goal, km, climb) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET name=excluded.name, date=excluded.date, type=excluded.type, priority=excluded.priority, location=excluded.location, goal=excluded.goal, km=excluded.km, climb=excluded.climb',
+      id, p.id, text(b.name, 80, 'einen Namen für den Wettkampf'), d, type, oneOf(b.priority, ['A', 'B', 'C'] as const, 'Die Priorität'), optText(b.location, 80), optText(b.goal, 80), km, climb === null ? null : Math.round(climb));
   }
 
   /**

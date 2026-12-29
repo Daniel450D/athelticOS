@@ -88,7 +88,7 @@ describe('Uhr und Zwift', () => {
     expect(workoutText(steps.flatMap((s) => s.work ?? []), null)).toContain('4x\n- 20s 75-92% HR intensity=interval\n- 1m 60-76% HR intensity=recovery');
   });
   it('gibt jeder Lauf- und Radeinheit eine Struktur mit passender Dauer', () => {
-    const race: Race = { id: 'r', profile_id: 'p', name: 'R', date: '2027-06-20', type: 'half', priority: 'A', location: null, goal: null };
+    const race: Race = { id: 'r', profile_id: 'p', name: 'R', date: '2027-06-20', type: 'half', priority: 'A', location: null, goal: null, km: null, climb: null };
     const all = plan(start, [race]); const sent = all.flatMap((s) => { const e = toEvent(s, 200); return e ? [{ s, e }] : []; });
     expect(new Set(sent.map((x) => x.s.slot))).toEqual(new Set(['longrun', 'longride', 'bikeq', 'runq', 'easyrun', 'brick', 'opener']));
     for (const { s, e } of sent) {

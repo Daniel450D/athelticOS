@@ -22,12 +22,14 @@ export interface Profile {
 
 export type RaceType =
   | 'sprint' | 'olympic' | 'half' | 'full'
-  | 'run5' | 'run10' | 'runhalf' | 'marathon' | 'bike' | 'swim';
+  | 'run5' | 'run10' | 'runhalf' | 'marathon' | 'run' | 'bike' | 'swim';
 export type Priority = 'A' | 'B' | 'C';
 
 export interface Race {
   id: string; profile_id: string; name: string; date: string;
   type: RaceType; priority: Priority; location: string | null; goal: string | null;
+  /** Strecke und Höhenmeter, nur bei freier Laufstrecke und Radevents */
+  km: number | null; climb: number | null;
 }
 
 export type Slot =
@@ -115,9 +117,19 @@ export const PHASE_NAME: Record<Phase, string> = {
 export const RACE_NAME: Record<RaceType, string> = {
   sprint: 'Sprintdistanz', olympic: 'Olympische Distanz', half: 'Mitteldistanz (70.3)', full: 'Langdistanz',
   run5: '5-km-Lauf', run10: '10-km-Lauf', runhalf: 'Halbmarathon', marathon: 'Marathon',
-  bike: 'Radrennen / RTF', swim: 'Freiwasserschwimmen',
+  run: 'Laufevent', bike: 'Radevent', swim: 'Freiwasserschwimmen',
 };
 export const RACE_DIST: Record<RaceType, string> = {
   sprint: '0,75 / 20 / 5 km', olympic: '1,5 / 40 / 10 km', half: '1,9 / 90 / 21,1 km', full: '3,8 / 180 / 42,2 km',
-  run5: '5 km', run10: '10 km', runhalf: '21,1 km', marathon: '42,2 km', bike: 'Radstrecke', swim: 'Schwimmstrecke',
+  run5: '5 km', run10: '10 km', runhalf: '21,1 km', marathon: '42,2 km', run: 'Eigene Strecke', bike: 'Radstrecke', swim: 'Schwimmstrecke',
 };
+export type RaceGroup = 'tri' | 'run' | 'bike' | 'swim';
+export const RACE_GROUP: Record<RaceGroup, { name: string; types: RaceType[] }> = {
+  tri: { name: 'Triathlon', types: ['olympic', 'sprint', 'half', 'full'] },
+  run: { name: 'Laufen', types: ['run10', 'run5', 'runhalf', 'marathon', 'run'] },
+  bike: { name: 'Rad', types: ['bike'] },
+  swim: { name: 'Schwimmen', types: ['swim'] },
+};
+export const groupOf = (t: RaceType) => (Object.keys(RACE_GROUP) as RaceGroup[]).find((g) => RACE_GROUP[g].types.includes(t))!;
+export const raceDist = (r: Pick<Race, 'type' | 'km' | 'climb'>) =>
+  r.km ? `${r.km.toLocaleString('de-DE')} km${r.climb ? `, ${r.climb.toLocaleString('de-DE')} hm` : ''}` : RACE_DIST[r.type];

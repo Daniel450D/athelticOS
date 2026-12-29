@@ -33,6 +33,7 @@ Dieses Repository ist öffentlich und enthält nur Code. Alle Trainings- und Gew
 - Drei Wochen steigender Umfang (100, 108, 116 %), dann eine Erholungswoche (60 %). Von Block zu Block etwa 7 % mehr, nie über die eingestellten Höchststunden.
 - Schwimmen freitags, lange Ausfahrt samstags, langer Lauf sonntags, am Tag danach immer aktive Erholung. Calisthenics mittwochs, Rumpfstabilität zusätzlich ab 6 Wochenstunden.
 - Intensive Einheiten liegen nie an aufeinanderfolgenden Tagen, ausgenommen lange Ausfahrt und langer Lauf am Wochenende. Beim Umlegen schlägt die App passende Änderungen an den Nachbartagen vor (`shared/rebalance.ts`).
+- Ziele können Triathlons, Laufevents, Radevents oder Freiwasserschwimmen sein. Ein Lauf- oder Radziel verschiebt die Wochenzeit auf diese Sportart, die anderen laufen kürzer weiter. Freie Strecken werden aus Kilometern und Höhenmetern geschätzt.
 - Hauptziele bekommen 1 bis 3 Wochen Tapering und danach eine Regenerationswoche. Zwischenziele entlasten nur ihre Woche.
 - Der Plan reagiert auf die Wirklichkeit (`shared/adapt.ts`): Unter 80 % geschafftem Umfang in den letzten beiden Belastungswochen sinken diese und die nächste Woche, höchstens um 30 %. War eine Einheit zu viel, werden Intervalle drei Tage lang locker. Verpasstes wird nicht nachgeholt.
 - Ein Plan beginnt immer montags. Tage davor zählen nicht als verpasst.

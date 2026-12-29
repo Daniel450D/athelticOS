@@ -1,3 +1,4 @@
+import { groupOf } from './types.ts';
 import type { Level, Phase, RaceType, Slot, Step, Target, Work } from './types.ts';
 
 interface Ctx {
@@ -25,6 +26,9 @@ export const softTitle = (slot: Slot) => (slot === 'runq' ? 'Lockerer Lauf' : 'L
 export function buildSteps(c: Ctx): Step[] {
   const hard = c.step > 0;
   const s = Math.max(1, c.step);
+  const focus = c.raceType ? groupOf(c.raceType) : 'tri';
+  // Zügige Abschnitte in langen Einheiten nur dort, wo das Ziel sie braucht
+  const push = hard && c.phase === 'wettkampf' && focus !== 'bike' && focus !== 'swim';
   switch (c.slot) {
     case 'recovery':
       return [
@@ -33,15 +37,15 @@ export function buildSteps(c: Ctx): Step[] {
       ];
     case 'longrun':
       return [
-        { label: `${c.minutes - (hard && c.phase === 'wettkampf' ? 5 * s + 5 : 5)} min`, detail: `Gleichmäßig und ruhig, ${pulse(c, 65, 75)}. Du kannst dich noch unterhalten.`, work: [one('active', c.minutes - (hard && c.phase === 'wettkampf' ? 5 * s + 5 : 5), hr(65, 75))] },
-        ...(hard && c.phase === 'wettkampf' ? [{ label: `${5 * s} min`, detail: `Endbeschleunigung im geplanten Renntempo, ${pulse(c, 80, 86)}`, work: [one('interval', 5 * s, hr(80, 86))] }] : []),
+        { label: `${c.minutes - (push ? 5 * s + 5 : 5)} min`, detail: `Gleichmäßig und ruhig, ${pulse(c, 65, 75)}. Du kannst dich noch unterhalten.`, work: [one('active', c.minutes - (push ? 5 * s + 5 : 5), hr(65, 75))] },
+        ...(push ? [{ label: `${5 * s} min`, detail: `Endbeschleunigung im geplanten Renntempo, ${pulse(c, 80, 86)}`, work: [one('interval', 5 * s, hr(80, 86))] }] : []),
         { label: '5 min', detail: 'Austraben und gehen', work: [one('cooldown', 5, hr(50, 65))] },
       ];
     case 'longride': {
       const block = Math.min(20, Math.max(8, Math.round(c.minutes / 12)));
       const base = c.minutes - 25;
       // Zwischen den Blöcken bleibt mindestens halb so viel lockere Zeit.
-      const n = hard && c.phase !== 'grundlage' ? Math.min(s + 1, Math.floor(base / (block * 1.5))) : 0;
+      const n = hard && c.phase !== 'grundlage' && focus !== 'run' ? Math.min(s + 1, Math.floor(base / (block * 1.5))) : 0;
       return [
         { label: '15 min', detail: `Einrollen, ${watts(c, 50, 60)}`, work: [one('warmup', 15, ftp(50, 60))] },
         { label: `${base} min`, detail: `Grundlage, ${watts(c, 60, 72)}${n ? `, darin ${n} × ${block} min bei ${watts(c, 78, 85)}` : ''}`,

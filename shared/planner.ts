@@ -1,4 +1,5 @@
 import { addDays, diffDays, monday, weekday } from './dates.ts';
+import { groupOf, type RaceGroup } from './types.ts';
 import type { PlannedSession, PlanWeek, Phase, Profile, Race, RaceType, Session, Slot, Sport } from './types.ts';
 import { clash } from './rebalance.ts';
 import { buildSteps, softTitle } from './workouts.ts';
@@ -18,8 +19,36 @@ export const RACE_SPEC: Record<RaceType, RaceSpec> = {
   run10:   { sport: 'run', taper: 1, specific: 4, build: 6, runCap: 90, rideCap: 120, minutes: 55 },
   runhalf: { sport: 'run', taper: 1, specific: 5, build: 7, runCap: 120, rideCap: 150, minutes: 120 },
   marathon:{ sport: 'run', taper: 2, specific: 7, build: 8, runCap: 165, rideCap: 150, minutes: 250 },
+  run:     { sport: 'run', taper: 1, specific: 4, build: 6, runCap: 90, rideCap: 120, minutes: 60 },
   bike:    { sport: 'bike', taper: 1, specific: 4, build: 6, runCap: 75, rideCap: 270, minutes: 240 },
   swim:    { sport: 'swim', taper: 1, specific: 4, build: 6, runCap: 70, rideCap: 120, minutes: 60 },
+};
+
+/** Vorgaben für ein Ziel. Freie Strecken werden aus Kilometern und Höhenmetern geschätzt. */
+export function raceSpec(r: Pick<Race, 'type' | 'km' | 'climb'>): RaceSpec {
+  const base = RACE_SPEC[r.type];
+  if (!r.km) return base;
+  const up = (r.climb ?? 0) / 100;
+  if (r.type === 'run') {
+    // 100 Höhenmeter zählen beim Laufen etwa wie ein weiterer Kilometer.
+    const km = r.km + up;
+    const near = RACE_SPEC[km <= 7 ? 'run5' : km <= 15 ? 'run10' : km <= 30 ? 'runhalf' : 'marathon'];
+    return { ...near, runCap: km > 45 ? 180 : near.runCap, minutes: Math.round(km * (km > 45 ? 7 : 5.8)) };
+  }
+  if (r.type === 'bike') {
+    const minutes = Math.round((r.km / 27) * 60 + up * 4);
+    const [taper, specific, build] = minutes <= 180 ? [1, 3, 5] : minutes <= 360 ? [1, 4, 6] : [2, 6, 8];
+    return { ...base, taper, specific, build, minutes, rideCap: clamp(r5(minutes * 0.85), 120, 330) };
+  }
+  return base;
+}
+
+/** Anteil der Wochenzeit je Einheit. Ein Lauf- oder Radziel verschiebt das Gewicht, alle Sportarten bleiben dabei. */
+const SHARE: Record<RaceGroup, { swim: number; ride: number; run: number; bikeQ: number; runQ: number; easy: number; easyFrom: number }> = {
+  tri: { swim: 0.13, ride: 0.31, run: 0.19, bikeQ: 0.14, runQ: 0.12, easy: 0.08, easyFrom: 7.5 },
+  run: { swim: 0.1, ride: 0.2, run: 0.25, bikeQ: 0.09, runQ: 0.15, easy: 0.1, easyFrom: 5 },
+  bike: { swim: 0.1, ride: 0.41, run: 0.13, bikeQ: 0.18, runQ: 0.08, easy: 0.06, easyFrom: 9 },
+  swim: { swim: 0.18, ride: 0.27, run: 0.17, bikeQ: 0.13, runQ: 0.11, easy: 0.08, easyFrom: 7.5 },
 };
 
 const MAX_WEEKS = 60;
@@ -48,7 +77,7 @@ export function buildWeeks(profile: Pick<Profile, 'hours_base' | 'hours_max' | '
     const target = mains.find((r) => r.date >= ws) ?? sorted.find((r) => r.date >= ws);
     const isMain = target ? target.priority === 'A' : false;
     const out = target ? diffDays(ws, monday(target.date)) / 7 : Infinity;
-    const spec = target ? RACE_SPEC[target.type] : null;
+    const spec = target ? raceSpec(target) : null;
 
     const base = Math.min(profile.hours_base * BLOCK_GROWTH ** block, profile.hours_max / CYCLE_FACTOR[3]);
     let phase: Phase; let cycle: PlanWeek['cycle']; let factor: number;
@@ -105,7 +134,10 @@ export function buildSessions(
     const racesHere = races.filter((r) => r.date >= week.start && r.date <= days[6]);
     const next = races.filter((r) => r.date >= week.start).sort((a, b) => a.date.localeCompare(b.date));
     const goal = next.find((r) => r.priority === 'A') ?? next[0];
-    const spec = RACE_SPEC[goal?.type ?? 'olympic'];
+    const spec = goal ? raceSpec(goal) : RACE_SPEC.olympic;
+    // Ein Start aus dem Training heraus ändert die Gewichtung nicht.
+    const aim = goal && goal.priority !== 'C' ? goal : null;
+    const focus = aim ? groupOf(aim.type) : 'tri'; const share = SHARE[focus];
     const minutes = week.hours * 60;
     const step = week.cycle === 0 || week.cycle === 4 ? 0 : week.cycle;
 
@@ -113,7 +145,7 @@ export function buildSessions(
       used.set(date, [...(used.get(date) ?? []), slot]);
       out.push({
         key: slot === 'recovery' ? `${date}:recovery` : `${week.start}:${slot}`, date, slot, sport, title, minutes: min, intensity,
-        steps: buildSteps({ slot, minutes: min, step: intensity === 2 && (slot === 'runq' || slot === 'bikeq') ? 0 : step, phase: week.phase, raceType: goal?.type ?? null, level: profile.level, ftp: profile.ftp, hrMax: profile.hr_max, variant: index }),
+        steps: buildSteps({ slot, minutes: min, step: intensity === 2 && (slot === 'runq' || slot === 'bikeq') ? 0 : step, phase: week.phase, raceType: aim?.type ?? null, level: profile.level, ftp: profile.ftp, hrMax: profile.hr_max, variant: index }),
       });
     };
     const QUALITY: Slot[] = ['longrun', 'longride', 'bikeq', 'runq'];
@@ -155,9 +187,9 @@ export function buildSessions(
       if (fixedKeys.has(`race:${r.id}`)) continue;
       used.set(r.date, ['race']);
       out.push({
-        key: `race:${r.id}`, date: r.date, slot: 'race', sport: RACE_SPEC[r.type].sport, title: r.name,
-        minutes: RACE_SPEC[r.type].minutes, intensity: 5,
-        steps: buildSteps({ slot: 'race', minutes: RACE_SPEC[r.type].minutes, step: 0, phase: week.phase, raceType: r.type, level: profile.level, ftp: profile.ftp, hrMax: profile.hr_max, variant: 0 }),
+        key: `race:${r.id}`, date: r.date, slot: 'race', sport: raceSpec(r).sport, title: r.name,
+        minutes: raceSpec(r).minutes, intensity: 5,
+        steps: buildSteps({ slot: 'race', minutes: raceSpec(r).minutes, step: 0, phase: week.phase, raceType: r.type, level: profile.level, ftp: profile.ftp, hrMax: profile.hr_max, variant: 0 }),
       });
     }
     const main = racesHere.find((r) => r.id === week.raceId);
@@ -178,11 +210,11 @@ export function buildSessions(
 
     const easy = week.phase === 'uebergang' || week.cycle === 4;
     const strengthMin = easy ? 25 : 30 + 5 * step;
-    const swimMin = clamp(r5(minutes * 0.13), 30, 75);
-    let rideMin = clamp(r5(minutes * 0.31), 45, spec.rideCap);
-    const runMin = clamp(r5(minutes * 0.19), 30, spec.runCap);
-    const bikeQ = clamp(r5(minutes * 0.14), 35, 90);
-    const runQ = clamp(r5(minutes * 0.12), 25, 70);
+    const swimMin = clamp(r5(minutes * share.swim), 30, 75);
+    let rideMin = clamp(r5(minutes * share.ride), 45, spec.rideCap);
+    const runMin = clamp(r5(minutes * share.run), 30, spec.runCap);
+    const bikeQ = clamp(r5(minutes * share.bikeQ), 35, 90);
+    const runQ = clamp(r5(minutes * share.runQ), 25, 70);
 
     // --- Wochenende: langer Lauf bevorzugt Sonntag, lange Ausfahrt Samstag ---
     let runDay: string | null = null;
@@ -199,7 +231,7 @@ export function buildSessions(
       if (!rideDay && !isFixed('longride')) { rideDay = findSpaced([3, 4, 2, 1], 'longride')?.date ?? null; rideMin = Math.min(rideMin, 90); }
       if (rideDay) {
         add(rideDay, 'longride', 'bike', indoor ? 'Ausfahrt, kompakt unter der Woche' : easy ? 'Ausfahrt, verkürzt' : 'Lange Ausfahrt', rideMin, 2);
-        const tri = !goal || spec.sport === 'other';
+        const tri = focus === 'tri';
         if (tri && !easy && !indoor && (week.phase === 'wettkampf' || (week.phase === 'aufbau' && week.cycle === 3)) && !isFixed('brick')) {
           add(rideDay, 'brick', 'run', 'Koppellauf', 10 + 5 * Math.max(1, step), 3);
         }
@@ -227,9 +259,9 @@ export function buildSessions(
       const s2 = find([1, 4, 3].filter((p) => !used.get(days[p])?.includes('strength')));
       if (s2) add(s2, 'strength2', 'strength', 'Rumpf und Stabilität', 20, 2);
     }
-    if (week.hours >= 7.5 && !easy && !isFixed('easyrun')) {
+    if (week.hours >= share.easyFrom && !easy && !isFixed('easyrun')) {
       const er = find([2, 3, 4].filter((p) => !used.get(days[p])?.some((s) => s === 'runq')));
-      if (er) add(er, 'easyrun', 'run', 'Lockerer Dauerlauf', clamp(r5(minutes * 0.08), 30, 50), 2);
+      if (er) add(er, 'easyrun', 'run', 'Lockerer Dauerlauf', clamp(r5(minutes * share.easy), 30, 60), 2);
     }
     if (week.hours >= 9 && !easy && !isFixed('swim2')) {
       const sw2 = find([1, 3, 2].filter((p) => !used.get(days[p])?.includes('swim')));
