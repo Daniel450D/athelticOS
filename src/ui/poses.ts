@@ -86,7 +86,7 @@ const plank = (hip: P): Pose => {
 };
 const side = (hip: P, foot: number): Pose => ({
   front: true, wide: [12, 6], hip, sh: [134.5, 43], head: headOn([134.5, 43], [1, 0.3]),
-  near: { arm: { joint: [138, 5], to: [150, 4] }, leg: { to: [foot, 6], bend: -1, toe: [foot - 4, 14] } }, far: { arm: { to: add(hip, [3, 11]), bend: -1 }, leg: { to: [foot - 1, 15], bend: -1, toe: [foot - 5, 24] } },
+  near: { arm: { joint: [138, 5], to: [150, 4] }, leg: { to: [foot, 6], bend: -1, toe: [foot - 4, 14] } }, far: { arm: { to: add(hip, [3, 11]), bend: -1 }, leg: { to: [foot - 2.6, 15], bend: -1, toe: [foot - 5, 24] } },
 });
 const bridge = (hip: P, free: P): Pose => {
   const arm: Limb = { to: [78.4, 5], bend: 1 };
@@ -98,7 +98,7 @@ const dog = (reach: boolean): Pose => {
 };
 const balance = (wall: boolean): Pose => {
   const hip: P = [81, 85.3]; const sh = up(hip, 0.02);
-  return { hip, sh, head: headOn(sh, [0.08, 1]), near: { arm: wall ? { to: [124, 118], bend: -1 } : { to: [90, 83], bend: -1 }, leg: { to: [80, 5], bend: 1, toe: [93, 3] } }, far: { arm: { to: [88, 84], bend: -1 }, leg: { to: [112, 60], bend: 1, toe: [124, 55] } } };
+  return { hip, sh, head: headOn(sh, [0.08, 1]), near: { arm: wall ? { to: [124, 118], bend: -1 } : { to: [89, 85], bend: -1 }, leg: { to: [80, 5], bend: 1, toe: [93, 3] } }, far: { arm: { to: [88, 86], bend: -1 }, leg: { to: [112, 60], bend: 1, toe: [124, 55] } } };
 };
 
 const START = 'Start'; const END = 'Ende';
@@ -119,7 +119,7 @@ export const DRAW: Record<string, Drawing> = {
   wadenheben: { hot: ['shins'], props: [{ box: [94, 0, 46, 20] }, { box: [140, 0, 4, 185], faint: true }], frames: [{ label: 'Ferse tief', pose: calf([88, 18]) }, { label: 'Ferse hoch', pose: calf([93, 34]) }] },
   hollow: { hot: ['torso'], frames: [{ label: START, pose: hollow(0, 0) }, { label: 'Halten', pose: hollow(0.3, 0.26) }] },
   unterarmstuetz: { hot: ['torso'], frames: [{ label: 'Richtig', pose: plank([88, 25]) }, { label: 'Falsch: Hüfte hängt', pose: plank([88.8, 14]), wrong: true }] },
-  seitstuetz: { hot: ['torso'], frames: [{ label: 'Richtig', pose: side([86.2, 30], 7.7) }, { label: 'Falsch: Hüfte sinkt', pose: side([91, 18.5], 12), wrong: true }] },
+  seitstuetz: { hot: ['torso'], frames: [{ label: 'Richtig', pose: side([86.2, 30], 8.6) }, { label: 'Falsch: Hüfte sinkt', pose: side([91, 18.5], 13), wrong: true }] },
   'glute-bridge': { hot: ['thighs'], frames: [{ label: START, pose: bridge([80, 9], [11, 50]) }, { label: END, pose: bridge([84, 28.7], [9.8, 60]) }] },
   'bird-dog': { hot: ['torso'], frames: [{ label: START, pose: dog(false) }, { label: 'Halten', pose: dog(true) }] },
   einbeinstand: { hot: ['legs'], props: [{ box: [126, 0, 4, 185], faint: true }], frames: [{ label: 'Halten, Augen zu', pose: balance(false) }, { label: 'Leichter: Finger an der Wand', pose: balance(true) }] },
