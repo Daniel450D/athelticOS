@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useScroll, useTransform } from 'motion/react';
 import { useRef, useState } from 'react';
-import { addDays, fmtDay, monday, WD_LONG, weekday } from '../../shared/dates.ts';
+import { addDays, fmtDay, fmtLong, monday, WD_LONG, weekday } from '../../shared/dates.ts';
 import { fmtDuration, fmtNum } from '../../shared/metrics.ts';
 import { PHASE_NAME, SPORTS, SPORT_NAME, type PlanWeek } from '../../shared/types.ts';
 import { Headline } from '../ui/glass.tsx';
@@ -19,14 +19,14 @@ function Zoom({ children }: { children: React.ReactNode }) {
 
 export function Plan() {
   const { data, today, send, openSession } = useData();
-  const cur = monday(today); const [open, setOpen] = useState(cur); const [block, setBlock] = useState(false);
+  const cur = monday(today); const start = data.profile.cycle_start; const [open, setOpen] = useState(start > cur ? start : cur); const [block, setBlock] = useState(false);
   const weeks = data.weeks.filter((w) => w.start >= cur);
   const list = useRef<HTMLUListElement>(null); const now = weeks[0]?.start === cur ? weeks[0] : undefined;
   const hours = (w: PlanWeek) => data.sessions.filter((s) => s.date >= w.start && s.date <= addDays(w.start, 6) && s.slot !== 'race').reduce((t, s) => t + s.minutes, 0) / 60;
   const pick = (s: string) => { if (s < cur) return; setOpen(s); setTimeout(() => list.current?.querySelector(`[data-w="${s}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60); };
   return (
     <>
-      <Headline over="Drei Wochen steigern, eine Woche erholen" a={now ? `${kind(now).replace(' von ', '\u00a0von\u00a0')}.` : 'Dein Plan.'} b={now ? `${fmtNum(hours(now))}\u00a0Stunden stehen an.` : undefined} facts={[now && PHASE_NAME[now.phase], data.races.some((r) => r.date >= today) && `${data.races.filter((r) => r.date >= today).length} Wettkämpfe im Plan`.replace(/^1 Wettkämpfe/, '1 Wettkampf')]} />
+      <Headline over="Drei Wochen steigern, eine Woche erholen" a={now ? `${kind(now).replace(' von ', '\u00a0von\u00a0')}.` : 'Dein Plan steht.'} b={now ? `${fmtNum(hours(now))}\u00a0Stunden stehen an.` : `Los geht es am ${fmtLong(start)}.`} facts={[now && PHASE_NAME[now.phase], data.races.some((r) => r.date >= today) && `${data.races.filter((r) => r.date >= today).length} Wettkämpfe im Plan`.replace(/^1 Wettkämpfe/, '1 Wettkampf')]} />
       <button className="btn" style={{ marginBottom: 14 }} onClick={() => setBlock(true)}>Tage sperren</button>
       <SeasonWave weeks={data.weeks} races={data.races} today={today} active={open} onPick={pick} />
       <ul className="stack" ref={list} style={{ marginTop: 10 }}>

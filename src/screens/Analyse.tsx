@@ -17,7 +17,7 @@ export function Analyse() {
   if (!acts.length) return <><Headline over="Analyse" a="Noch keine Trainings." b="Verbinde deine Daten." /><div className="panel stack"><p className="soft">Verbinde Garmin, dann erscheinen hier Umfang, Form und alle Einheiten der letzten Monate. Zwift-Fahrten kommen über Garmin mit oder als Datei.</p><button className="btn main" onClick={openSettings}>Daten verbinden</button></div></>;
   const inR = acts.filter((a) => a.date >= from);
   const list = inR.filter((a) => sport === 'all' || a.sport === sport);
-  const planned = data.sessions.filter((s) => s.date >= from && s.date < today && s.slot !== 'race'); const done = planned.filter((s) => s.status === 'done').length;
+  const planned = data.sessions.filter((s) => s.date >= from && s.date >= data.profile.cycle_start && s.date < today && s.slot !== 'race'); const done = planned.filter((s) => s.status === 'done').length;
   const cur = form.at(-1);
   const mh = muscleHours(acts, addDays(today, -27)); const ml = muscleLevels(mh);
   const strong = (Object.keys(mh) as Muscle[]).sort((a, b) => mh[b] - mh[a])[0];

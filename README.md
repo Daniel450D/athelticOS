@@ -20,6 +20,8 @@ Danach geht jeder Push auf `main` automatisch live.
 
 **Zwift.** Zwift in den [Zwift-Verbindungen](https://www.zwift.com/settings/connections) mit Garmin Connect koppeln. Fahrten kommen dann über Garmin mit. Alternativ FIT-Dateien importieren.
 
+**Uhr und Zwift.** Lauf- und Radeinheiten der nächsten zwei Wochen sendet die App auf Wunsch an [Intervals.icu](https://intervals.icu), das sie an Garmin und Zwift weitergibt. Einrichten unter *Einstellungen → Training auf Uhr und Zwift*. Übertragen wird nur der Plan. Die Trainings kommen weiter direkt von Garmin, weil Garmin die Weitergabe seiner Daten über Intervals.icu einschränken will. Schwimmen fehlt, weil Garmin dort Pausen als Strecke erhält.
+
 **Kalender.** Einen iCal-Link hinterlegen (Google, Apple, Outlook). Der Plan weicht vollen Tagen aus.
 
 ## Datenschutz
@@ -32,6 +34,8 @@ Dieses Repository ist öffentlich und enthält nur Code. Alle Trainings- und Gew
 - Schwimmen freitags, lange Ausfahrt samstags, langer Lauf sonntags, am Tag danach immer aktive Erholung. Calisthenics mittwochs, Rumpfstabilität zusätzlich ab 6 Wochenstunden.
 - Intensive Einheiten liegen nie an aufeinanderfolgenden Tagen, ausgenommen lange Ausfahrt und langer Lauf am Wochenende. Beim Umlegen schlägt die App passende Änderungen an den Nachbartagen vor (`shared/rebalance.ts`).
 - Hauptziele bekommen 1 bis 3 Wochen Tapering und danach eine Regenerationswoche. Zwischenziele entlasten nur ihre Woche.
+- Der Plan reagiert auf die Wirklichkeit (`shared/adapt.ts`): Unter 80 % geschafftem Umfang in den letzten beiden Belastungswochen sinken diese und die nächste Woche, höchstens um 30 %. War eine Einheit zu viel, werden Intervalle drei Tage lang locker. Verpasstes wird nicht nachgeholt.
+- Ein Plan beginnt immer montags. Tage davor zählen nicht als verpasst.
 - Erledigte, ausgelassene und von Hand verschobene Einheiten bleiben beim Neuplanen erhalten.
 
 Die Logik steht in `shared/planner.ts`, die Einheiten in `shared/workouts.ts`, die Ernährung in `shared/fuel.ts`. Die Hinweise ersetzen keine ärztliche Beratung.

@@ -34,7 +34,16 @@ export type Slot =
   | 'longrun' | 'longride' | 'recovery' | 'swim' | 'swim2' | 'bikeq' | 'runq'
   | 'strength' | 'strength2' | 'easyrun' | 'brick' | 'race' | 'opener';
 
-export interface Step { label: string; detail: string }
+/** Zielbereich in Prozent von Maximalpuls oder FTP */
+export type Target = ['hr' | 'ftp', number, number];
+/** Maschinenlesbarer Teil eines Schritts, für Uhr und Zwift */
+export interface Work {
+  kind: 'warmup' | 'active' | 'interval' | 'cooldown'; sec: number; target: Target;
+  reps?: number; rest?: { sec: number; target: Target };
+}
+export interface Step { label: string; detail: string; work?: Work[] }
+/** Gefühl nach dem Training: 1 leicht, 2 passend, 3 hart, 4 zu viel */
+export type Feel = 1 | 2 | 3 | 4;
 
 export interface Session {
   id: string; profile_id: string;
@@ -43,9 +52,9 @@ export interface Session {
   date: string; slot: Slot; sport: Sport; title: string;
   minutes: number; intensity: 1 | 2 | 3 | 4 | 5; steps: Step[];
   status: 'planned' | 'done' | 'skipped';
-  moved: 0 | 1; activity_id: string | null;
+  moved: 0 | 1; activity_id: string | null; feel: Feel | null;
 }
-export type PlannedSession = Omit<Session, 'id' | 'profile_id' | 'status' | 'moved' | 'activity_id'>;
+export type PlannedSession = Omit<Session, 'id' | 'profile_id' | 'status' | 'moved' | 'activity_id' | 'feel'>;
 
 export type Phase = 'grundlage' | 'aufbau' | 'wettkampf' | 'tapering' | 'rennwoche' | 'uebergang';
 export interface PlanWeek {
@@ -73,10 +82,22 @@ export interface Connection {
   last_sync: string | null; message: string | null;
 }
 
+/** Verbindung zu Intervals.icu, das den Plan an Garmin und Zwift weiterreicht */
+export interface Link { status: 'ok' | 'error'; last_sync: string | null; message: string | null; sent: number }
+
+/** Was der Plan aus den letzten Trainings ableitet */
+export interface Adaptation {
+  /** Umfang dieser Woche gegenüber dem Grundplan */
+  factor: number;
+  /** Bis zu diesem Tag werden Intervalle zu lockeren Einheiten */
+  softUntil: string | null;
+  notes: string[];
+}
+
 export interface ProfileData {
   profile: Profile; races: Race[]; sessions: Session[]; weeks: PlanWeek[];
   activities: Activity[]; weights: Weight[]; blocks: Block[];
-  connection: Connection | null; calendar_synced: string | null;
+  connection: Connection | null; intervals: Link | null; adaptation: Adaptation; calendar_synced: string | null;
 }
 export interface ProfileSummary {
   profile: Profile; week_seconds: number; week_planned_minutes: number;

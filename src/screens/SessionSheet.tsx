@@ -5,7 +5,7 @@ import { fmtDuration } from '../../shared/metrics.ts';
 import type { Session } from '../../shared/types.ts';
 import { clash, rebalance, type Move } from '../../shared/rebalance.ts';
 import { FuelView } from '../ui/Fuel.tsx';
-import { Sheet, useData } from '../ui/kit.tsx';
+import { FeelPick, Sheet, useData } from '../ui/kit.tsx';
 
 export function SessionSheet({ session, onClose }: { session: Session | null; onClose: () => void }) {
   const { data, send } = useData();
@@ -15,17 +15,18 @@ export function SessionSheet({ session, onClose }: { session: Session | null; on
   const [move, setMove] = useState(false); const [busy, setBusy] = useState(false);
   useEffect(() => setMove(false), [session]);
   if (!s) return null;
-  const act = async (body: unknown, msg: string) => { setBusy(true); const ok = await send('PATCH', `/sessions/${s.id}`, body, msg); setBusy(false); if (ok) onClose(); };
+  const act = async (body: unknown, msg: string, stay = false) => { setBusy(true); const ok = await send('PATCH', `/sessions/${s.id}`, body, msg); setBusy(false); if (ok && !stay) onClose(); };
   const done = data.activities.find((a) => a.id === s.activity_id);
   return (
     <Sheet open={!!session} title={s.title} sub={`${fmtLong(s.date)}${s.slot === 'race' ? '' : `, ${fmtDuration(s.minutes * 60)}`}`} onClose={onClose}>
       {done && <p>Erledigt mit „{done.name}“, {fmtDuration(done.seconds)}.</p>}
+      {s.status === 'done' && s.slot !== 'race' && <div className="stack"><h3>Wie war’s?</h3><FeelPick s={s} /><p className="soft small">Danach richtet sich, wie viel in den nächsten Tagen ansteht.</p></div>}
       {!move && <><ol className="steps">{s.steps.map((x, i) => <li key={i}><b className="num">{x.label}</b><span className="soft">{x.detail}</span></li>)}</ol>
       <div className="stack"><h3>Ernährung</h3><FuelView fuel={fuelFor(s, data.weights.at(-1)?.kg ?? null)} /></div></>}
       {s.slot !== 'race' && (move
         ? <Rearrange s={s} onBack={() => setMove(false)} onDone={onClose} />
         : <div className="stack">
-          {s.status === 'planned' && <button className="btn main fill" disabled={busy} onClick={() => act({ status: 'done' }, 'Erledigt. Gut gemacht.')}>Erledigt</button>}
+          {s.status === 'planned' && <button className="btn main fill" disabled={busy} onClick={() => act({ status: 'done' }, 'Erledigt. Gut gemacht.', true)}>Erledigt</button>}
           {s.status === 'planned' ? <div className="pair"><button className="btn" disabled={busy} onClick={() => setMove(true)}>Umlegen</button><button className="btn" disabled={busy} onClick={() => act({ status: 'skipped' }, 'Einheit ausgelassen.')}>Auslassen</button></div>
             : <button className="btn fill" disabled={busy} onClick={() => act({ status: 'planned' }, 'Wieder eingeplant.')}>Wieder einplanen</button>}
         </div>)}

@@ -89,7 +89,7 @@ export type FixedSession = Pick<Session, 'key' | 'date' | 'slot' | 'intensity' |
  */
 export function buildSessions(
   profile: Pick<Profile, 'hours_base' | 'hours_max' | 'cycle_start' | 'level' | 'ftp' | 'hr_max'>,
-  races: Race[], blocked: Set<string>, today: string, weeks = buildWeeks(profile, races, today), fixed: FixedSession[] = [],
+  races: Race[], blocked: Set<string>, today: string, weeks = buildWeeks(profile, races, today), fixed: FixedSession[] = [], softUntil: string | null = null,
 ): PlannedSession[] {
   const out: PlannedSession[] = [];
   let recoveryDate: string | null = null;
@@ -212,11 +212,14 @@ export function buildSessions(
     }
 
     // --- Unter der Woche ---
+    const spare = (d: string) => softUntil !== null && d <= softUntil;
     const swimDay = isFixed('swim') ? null : find([4, 2, 3, 1]);
     if (swimDay) add(swimDay, 'swim', 'swim', easy ? 'Schwimmen, Technik' : 'Schwimmen', swimMin, easy ? 2 : 3);
     const rq = isFixed('runq') ? null : easy ? { date: find([1, 2, 3], { quality: true }), easy } : findSpaced([1, 2, 3], 'runq');
+    if (rq?.date && spare(rq.date)) rq.easy = true;
     if (rq?.date) add(rq.date, 'runq', 'run', rq.easy ? softTitle('runq') : week.phase === 'grundlage' ? 'Lauf mit Steigerungen' : 'Laufintervalle', runQ, rq.easy ? 2 : week.phase === 'grundlage' ? 3 : 4);
     const bq = isFixed('bikeq') ? null : easy ? { date: find([3, 2, 1], { quality: true }), easy } : findSpaced([3, 2, 1], 'bikeq');
+    if (bq?.date && spare(bq.date)) bq.easy = true;
     if (bq?.date) add(bq.date, 'bikeq', 'bike', bq.easy ? softTitle('bikeq') : week.phase === 'grundlage' ? 'Rad, Tempo' : 'Rad, Schwelle', bikeQ, bq.easy ? 2 : week.phase === 'grundlage' ? 3 : 4);
     const s1 = isFixed('strength') ? null : find([2, 1, 3, 4]);
     if (s1) add(s1, 'strength', 'strength', 'Calisthenics', strengthMin, easy ? 2 : 3);

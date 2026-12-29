@@ -1,9 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { addDays, isIsoDate, monday, todayIn, diffDays } from '../shared/dates.ts';
 import { buildSessions, buildWeeks, RACE_SPEC, suggestBase, type FixedSession } from '../shared/planner.ts';
+import { adapt, adaptWeeks } from '../shared/adapt.ts';
+import { toEvent } from '../shared/intervals.ts';
 import { buildSteps, softTitle } from '../shared/workouts.ts';
-import type { Activity, ActivityInput, Block, Connection, Profile, ProfileData, ProfileSummary, Race, Session, Weight } from '../shared/types.ts';
+import type { Activity, ActivityInput, Block, Connection, Link, Profile, ProfileData, ProfileSummary, Race, Session, Weight } from '../shared/types.ts';
 import { GarminError, isTokens, normalizeActivity, normalizeWeight, pull, type GarminTokens } from './garmin.ts';
+import { check, IcuError, remove, upsert } from './intervals.ts';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -28,6 +31,8 @@ CREATE INDEX IF NOT EXISTS activities_date ON activities (profile_id, date);
 CREATE TABLE IF NOT EXISTS blocks (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, date TEXT NOT NULL, label TEXT NOT NULL, source TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS blocks_date ON blocks (profile_id, date);
 CREATE TABLE IF NOT EXISTS connections (profile_id TEXT PRIMARY KEY, provider TEXT NOT NULL, tokens TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS intervals (profile_id TEXT PRIMARY KEY, api_key TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT, dirty INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS pushed (profile_id TEXT NOT NULL, id TEXT NOT NULL, date TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (profile_id, id));
 CREATE TABLE IF NOT EXISTS pairings (code TEXT PRIMARY KEY, profile_id TEXT NOT NULL, expires INTEGER NOT NULL);
 `;
 
@@ -66,6 +71,12 @@ const optNumber = (v: unknown, lo: number, hi: number, field: string) => (v === 
 const oneOf = <T extends string>(v: unknown, list: readonly T[], field: string): T => (list.includes(v as T) ? (v as T) : bad(`${field} ist ungültig.`));
 const date = (v: unknown): string => (isIsoDate(v) ? v : bad('Bitte ein gültiges Datum angeben.'));
 
+/** Ein Plan beginnt immer montags, spätestens in acht Wochen. */
+const startDay = (v: unknown, today: string): string => {
+  const d = date(v);
+  return d === monday(d) && d >= monday(today) && d <= addDays(today, 56) ? d : bad('Der Plan kann nur an einem Montag in den nächsten acht Wochen beginnen.');
+};
+
 export class FamilyStore extends DurableObject {
   private sql: SqlStorage;
   private syncing = new Map<string, Promise<void>>();
@@ -74,11 +85,25 @@ export class FamilyStore extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(SCHEMA);
+    this.migrate();
   }
 
   private all<T>(q: string, ...p: unknown[]): T[] { return this.sql.exec(q, ...(p as SqlStorageValue[])).toArray() as unknown as T[]; }
   private one<T>(q: string, ...p: unknown[]): T | null { return this.all<T>(q, ...p)[0] ?? null; }
   private run(q: string, ...p: unknown[]) { this.sql.exec(q, ...(p as SqlStorageValue[])); }
+
+  /** Ergänzt ältere Datenbanken. Jeder Schritt läuft genau einmal. */
+  private migrate() {
+    if (!this.one("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'feel'")) this.run('ALTER TABLE sessions ADD COLUMN feel INTEGER');
+    // Einmaliger Wunschstart: Vor dem 4. Januar 2027 angelegte Pläne beginnen an diesem Montag.
+    const start = '2027-01-04';
+    if (this.one("SELECT 1 FROM meta WHERE key = 'start-2027'")) return;
+    this.ctx.storage.transactionSync(() => {
+      this.run("INSERT INTO meta VALUES ('start-2027', '1')");
+      if (this.today() >= start) return;
+      for (const { id } of this.all<{ id: string }>('SELECT id FROM profiles WHERE cycle_start < ?', start)) this.restartPlan(this.profile(id), start);
+    });
+  }
 
   override async fetch(req: Request): Promise<Response> {
     try {
@@ -159,7 +184,7 @@ export class FamilyStore extends DurableObject {
     }
     if (sub === 'sessions' && subId === 'move' && m === 'POST') { this.moveSessions(p, body.moves); return json(this.data(p)); }
     if (sub === 'sessions' && subId && m === 'PATCH') { this.patchSession(p, subId, body); return json(this.data(p)); }
-    if (sub === 'plan' && m === 'POST') { this.restartPlan(p); return json(this.data(this.profile(id))); }
+    if (sub === 'plan' && m === 'POST') { this.restartPlan(p, body.start === undefined ? monday(this.today()) : startDay(body.start, this.today())); return json(this.data(this.profile(id))); }
     if (sub === 'blocks') {
       if (m === 'POST') this.addBlocks(p, body);
       else if (m === 'DELETE' && subId) this.run("DELETE FROM blocks WHERE id = ? AND profile_id = ? AND source = 'manuell'", subId, id);
@@ -177,8 +202,13 @@ export class FamilyStore extends DurableObject {
     }
     if (sub === 'garmin') {
       if (subId === 'pair' && m === 'POST') return json(await this.startPairing(p));
-      if (subId === 'sync' && m === 'POST') { await this.sync(p.id); return json(this.data(p)); }
+      if (subId === 'sync' && m === 'POST') { await this.sync(p.id); this.replan(p); return json(this.data(p)); }
       if (!subId && m === 'DELETE') { this.run('DELETE FROM connections WHERE profile_id = ?', id); return json(this.data(p)); }
+    }
+    if (sub === 'intervals') {
+      if (subId === 'sync' && m === 'POST') { await this.push(p.id); return json(this.data(p)); }
+      if (!subId && m === 'PUT') { await this.linkIntervals(p, body.key); return json(this.data(p)); }
+      if (!subId && m === 'DELETE') { await this.unlinkIntervals(p); return json(this.data(p)); }
     }
     throw new HttpError(404, 'Nicht gefunden.');
   }
@@ -257,7 +287,7 @@ export class FamilyStore extends DurableObject {
     if (this.one<{ n: number }>('SELECT count(*) AS n FROM profiles')!.n >= 8) bad('Mehr als acht Profile sind nicht möglich.');
     const v = this.readProfile(b); const id = crypto.randomUUID();
     this.run('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)', id, v.name, v.birth_year, v.height_cm, v.target_weight, v.level,
-      v.hours_max, suggestBase(null, v.hours_max), monday(this.today()), v.hr_max, v.ftp, v.calendar_url, Date.now());
+      v.hours_max, suggestBase(null, v.hours_max), this.today() === monday(this.today()) ? this.today() : addDays(monday(this.today()), 7), v.hr_max, v.ftp, v.calendar_url, Date.now());
     const kg = optNumber(b.weight, 20, 350, 'Das Gewicht');
     if (kg) this.run("INSERT INTO weights VALUES (?, ?, ?, 'manuell')", id, this.today(), kg);
     const p = this.profile(id);
@@ -276,7 +306,7 @@ export class FamilyStore extends DurableObject {
     this.replan(this.profile(p.id));
   }
   private deleteProfile(id: string) {
-    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
+    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
     this.run('DELETE FROM profiles WHERE id = ?', id);
   }
 
@@ -285,15 +315,25 @@ export class FamilyStore extends DurableObject {
   }
   private races(id: string) { return this.all<Race>('SELECT * FROM races WHERE profile_id = ? ORDER BY date', id); }
 
+  /** Grundplan samt dem, was sich aus den letzten Trainings ergibt */
+  private outlook(p: Profile, races: Race[]) {
+    const today = this.today(); const base = buildWeeks(p, races, today); const from = addDays(today, -35);
+    const adaptation = adapt(this.sessions('profile_id = ? AND date BETWEEN ? AND ?', p.id, from, today),
+      this.all<Activity>('SELECT * FROM activities WHERE profile_id = ? AND date BETWEEN ? AND ?', p.id, from, today),
+      base, p, today, !!this.one("SELECT 1 FROM connections WHERE profile_id = ? AND status = 'ok'", p.id));
+    return { adaptation, weeks: adaptWeeks(base, adaptation, today, p.hours_max) };
+  }
+
   private data(p: Profile): ProfileData {
     const today = this.today(); const races = this.races(p.id);
     return {
-      profile: p, races, weeks: buildWeeks(p, races, today),
+      profile: p, races, ...this.outlook(p, races),
       sessions: this.sessions('profile_id = ? AND date >= ?', p.id, addDays(today, -120)),
       activities: this.all<Activity>('SELECT * FROM activities WHERE profile_id = ? AND date >= ? ORDER BY start DESC', p.id, addDays(today, -400)),
       weights: this.all<Weight>('SELECT date, kg, source FROM weights WHERE profile_id = ? ORDER BY date', p.id),
       blocks: this.all<Block>('SELECT id, date, label, source FROM blocks WHERE profile_id = ? AND date >= ? ORDER BY date', p.id, monday(today)),
       connection: this.one<Connection>('SELECT provider, status, last_sync, message FROM connections WHERE profile_id = ?', p.id),
+      intervals: this.one<Link>('SELECT status, last_sync, message, (SELECT count(*) FROM pushed WHERE profile_id = i.profile_id AND date >= ?) AS sent FROM intervals i WHERE profile_id = ?', today, p.id),
       calendar_synced: this.one<{ calendar_synced: string | null }>('SELECT calendar_synced FROM profiles WHERE id = ?', p.id)!.calendar_synced,
     };
   }
@@ -328,7 +368,8 @@ export class FamilyStore extends DurableObject {
     const blocked = new Set(this.all<{ date: string }>('SELECT DISTINCT date FROM blocks WHERE profile_id = ? AND date >= ?', p.id, today).map((b) => b.date));
     const races = this.races(p.id);
     const fixed = this.all<FixedSession>("SELECT key, date, slot, intensity, status FROM sessions WHERE profile_id = ? AND date >= ? AND (date < ? OR status != 'planned' OR moved = 1)", p.id, addDays(monday(today), -7), today);
-    const plan = buildSessions(p, races, blocked, today, buildWeeks(p, races, today), fixed);
+    const { weeks, adaptation } = this.outlook(p, races);
+    const plan = buildSessions(p, races, blocked, today, weeks, fixed, adaptation.softUntil);
     this.ctx.storage.transactionSync(() => {
       this.run("DELETE FROM sessions WHERE profile_id = ? AND date >= ? AND status = 'planned' AND moved = 0", p.id, today);
       for (const s of plan) {
@@ -337,15 +378,16 @@ export class FamilyStore extends DurableObject {
           crypto.randomUUID(), p.id, s.key, s.date, s.slot, s.sport, s.title, s.minutes, s.intensity, JSON.stringify(s.steps));
       }
     });
+    this.changed(p.id);
   }
   private recentHours(id: string): number | null {
     const mo = monday(this.today());
     const s = this.one<{ s: number | null }>("SELECT sum(seconds) AS s FROM activities WHERE profile_id = ? AND sport != 'other' AND date >= ? AND date < ?", id, addDays(mo, -28), mo)!.s;
     return s ? s / 3600 / 4 : null;
   }
-  private restartPlan(p: Profile) {
+  private restartPlan(p: Profile, start: string) {
     const today = this.today();
-    this.run('UPDATE profiles SET cycle_start = ?, hours_base = ? WHERE id = ?', monday(today), suggestBase(this.recentHours(p.id), p.hours_max), p.id);
+    this.run('UPDATE profiles SET cycle_start = ?, hours_base = ? WHERE id = ?', start, suggestBase(this.recentHours(p.id), p.hours_max), p.id);
     this.run("DELETE FROM sessions WHERE profile_id = ? AND date >= ? AND status = 'planned'", p.id, today);
     this.replan(this.profile(p.id));
   }
@@ -354,9 +396,15 @@ export class FamilyStore extends DurableObject {
     if (!s) throw new HttpError(404, 'Diese Einheit gibt es nicht mehr.');
     if (b.status !== undefined) {
       const st = oneOf(b.status, ['planned', 'done', 'skipped'] as const, 'Der Status');
-      this.run('UPDATE sessions SET status = ?, activity_id = CASE WHEN ? = \'done\' THEN activity_id ELSE NULL END WHERE id = ?', st, st, sid);
+      this.run('UPDATE sessions SET status = ?, activity_id = CASE WHEN ? = \'done\' THEN activity_id ELSE NULL END, feel = CASE WHEN ? = \'done\' THEN feel ELSE NULL END WHERE id = ?', st, st, st, sid);
+    }
+    if (b.feel !== undefined) {
+      if (![1, 2, 3, 4].includes(b.feel)) bad('Das Gefühl ist ungültig.');
+      if ((b.status ?? s.status) !== 'done') bad('Das Gefühl lässt sich erst nach dem Training eintragen.');
+      this.run('UPDATE sessions SET feel = ? WHERE id = ?', b.feel, sid);
     }
     if (b.date !== undefined) bad('Bitte die App neu laden, dann noch einmal umlegen.');
+    this.replan(p);
   }
   /** Legt eine Einheit samt den vorgeschlagenen Anpassungen in einem Schritt um. */
   private moveSessions(p: Profile, list: unknown) {
@@ -382,6 +430,7 @@ export class FamilyStore extends DurableObject {
         }
       }
     });
+    this.changed(p.id);
   }
   private addBlocks(p: Profile, b: any) {
     const from = date(b.from); const to = date(b.to ?? b.from); const n = diffDays(from, to);
@@ -447,7 +496,7 @@ export class FamilyStore extends DurableObject {
     });
     const first = !this.one('SELECT 1 FROM activities WHERE profile_id = ?', p.id);
     const added = this.saveActivities(p.id, clean);
-    if (first && added) this.rebase(p.id);
+    if (first && added) this.rebase(p.id); else this.replan(p);
     return added;
   }
   /** Sobald echte Trainings da sind, richtet sich der Startumfang danach. */
@@ -477,7 +526,7 @@ export class FamilyStore extends DurableObject {
       JSON.stringify({ di_token: t.di_token, di_refresh_token: t.di_refresh_token, di_client_id: t.di_client_id }), new Date().toISOString());
     const first = !this.one('SELECT 1 FROM activities WHERE profile_id = ?', pid);
     const added = this.ingest(pid, Array.isArray(b.activities) ? b.activities.slice(0, 3000) : [], Array.isArray(b.weights) ? b.weights.slice(0, 2000) : []);
-    if (first) this.rebase(pid);
+    if (first) this.rebase(pid); else this.replan(this.profile(pid));
     return json({ ok: true, added });
   }
   private ingest(pid: string, acts: unknown[], weights: unknown[]) {
@@ -514,13 +563,69 @@ export class FamilyStore extends DurableObject {
     for (const { id } of this.all<{ id: string }>('SELECT id FROM profiles')) {
       if (this.one('SELECT 1 FROM connections WHERE profile_id = ?', id)) await this.sync(id);
       this.replan(this.profile(id));
+      await this.push(id);
+    }
+  }
+
+  // ---------- Intervals.icu: Plan an Uhr und Zwift ----------
+  private async linkIntervals(p: Profile, v: unknown) {
+    const key = typeof v === 'string' ? v.trim() : '';
+    if (!/^[\x21-\x7e]{8,200}$/.test(key)) return bad('Bitte den API-Schlüssel aus Intervals.icu einfügen.');
+    try { await check(key); } catch (e) { throw new HttpError(400, e instanceof IcuError ? e.message : 'Der Schlüssel ließ sich nicht prüfen.'); }
+    this.run('DELETE FROM pushed WHERE profile_id = ?', p.id);
+    this.run("INSERT OR REPLACE INTO intervals (profile_id, api_key, status) VALUES (?, ?, 'ok')", p.id, key);
+    await this.push(p.id);
+  }
+  private async unlinkIntervals(p: Profile) {
+    const c = this.one<{ api_key: string }>('SELECT api_key FROM intervals WHERE profile_id = ?', p.id);
+    const ids = this.all<{ id: string }>('SELECT id FROM pushed WHERE profile_id = ? AND date >= ?', p.id, this.today()).map((x) => x.id);
+    this.run('DELETE FROM intervals WHERE profile_id = ?', p.id);
+    this.run('DELETE FROM pushed WHERE profile_id = ?', p.id);
+    // Aufräumen nach Möglichkeit; getrennt ist die Verbindung in jedem Fall.
+    if (c && ids.length) await remove(c.api_key, ids).catch(() => {});
+  }
+  /** Merkt Änderungen vor. Gesendet wird gebündelt kurz darauf. */
+  private changed(pid: string) {
+    if (!this.one('SELECT 1 FROM intervals WHERE profile_id = ?', pid)) return;
+    this.run('UPDATE intervals SET dirty = 1 WHERE profile_id = ?', pid);
+    this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 15_000));
+  }
+  override async alarm() {
+    for (const { profile_id } of this.all<{ profile_id: string }>('SELECT profile_id FROM intervals WHERE dirty = 1')) await this.push(profile_id);
+  }
+  /** Sendet die nächsten zwei Wochen; Garmin und Zwift holen sich davon jeweils die kommenden Tage. */
+  private async push(pid: string) {
+    const c = this.one<{ api_key: string }>('SELECT api_key FROM intervals WHERE profile_id = ?', pid);
+    if (!c) return;
+    // Vor dem Senden zurücksetzen, damit Änderungen währenddessen nicht verloren gehen.
+    this.run('UPDATE intervals SET dirty = 0 WHERE profile_id = ?', pid);
+    const today = this.today(); const p = this.profile(pid);
+    const want = new Map(this.sessions("profile_id = ? AND status = 'planned' AND date BETWEEN ? AND ?", pid, today, addDays(today, 13))
+      .map((s) => toEvent(s, p.ftp)).filter((e) => e !== null).map((e) => [e.external_id, { e, body: JSON.stringify(e) }]));
+    // Erledigtes bleibt drüben stehen, damit es dort dem Training zugeordnet werden kann.
+    const done = new Set(this.sessions("profile_id = ? AND status = 'done' AND date >= ?", pid, today).map((s) => toEvent(s, p.ftp)?.external_id));
+    const have = new Map(this.all<{ id: string; body: string }>('SELECT id, body FROM pushed WHERE profile_id = ? AND date >= ?', pid, today).map((x) => [x.id, x.body]));
+    const gone = [...have.keys()].filter((id) => !want.has(id) && !done.has(id));
+    const send = [...want.values()].filter((w) => have.get(w.e.external_id) !== w.body);
+    const linked = () => !!this.one('SELECT 1 FROM intervals WHERE profile_id = ? AND api_key = ?', pid, c.api_key);
+    try {
+      if (gone.length) { await remove(c.api_key, gone); for (const id of gone) this.run('DELETE FROM pushed WHERE profile_id = ? AND id = ?', pid, id); }
+      if (send.length) {
+        await upsert(c.api_key, send.map((w) => w.e));
+        if (linked()) for (const { e, body } of send) this.run('INSERT OR REPLACE INTO pushed VALUES (?, ?, ?, ?)', pid, e.external_id, e.start_date_local.slice(0, 10), body);
+      }
+      this.run('DELETE FROM pushed WHERE profile_id = ? AND date < ?', pid, today);
+      this.run("UPDATE intervals SET status = 'ok', message = NULL, last_sync = ? WHERE profile_id = ?", new Date().toISOString(), pid);
+    } catch (e) {
+      const msg = e instanceof IcuError ? e.message : 'Intervals.icu ist gerade nicht erreichbar. Der nächste Versuch läuft automatisch.';
+      this.run("UPDATE intervals SET status = 'error', message = ?, dirty = 1 WHERE profile_id = ?", msg, pid);
     }
   }
 
   // ---------- Sicherung ----------
   private exportAll() {
     const out: Record<string, unknown> = { exported: new Date().toISOString() };
-    // Ohne Passwort, Anmeldungen und Garmin-Zugang
+    // Ohne Passwort, Anmeldungen und Zugänge zu Garmin und Intervals.icu
     for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks']) out[t] = this.all(`SELECT * FROM ${t}`);
     return json(out, 200, { 'Content-Disposition': `attachment; filename="athleten-os-${this.today()}.json"` });
   }

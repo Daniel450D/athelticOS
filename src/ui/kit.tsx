@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { FEELS } from '../../shared/adapt.ts';
 import type { ProfileData, Session, Sport } from '../../shared/types.ts';
 import { SPORT_NAME } from '../../shared/types.ts';
 import { fmtDuration } from '../../shared/metrics.ts';
@@ -83,3 +84,10 @@ export const parseNum = (s: string): number | null => {
   return t === '' ? null : /^\d+(\.\d+)?$/.test(t) ? Number(t) : NaN;
 };
 export const numStr = (n: number | null | undefined) => (n == null ? '' : String(n).replace('.', ','));
+
+/** Vier Stufen, ein Tipp. Der Plan richtet die nächsten Tage danach aus. */
+export function FeelPick({ s }: { s: Session }) {
+  const { send } = useData(); const [busy, setBusy] = useState(false);
+  return <div className="seg" role="group" aria-label={`Wie war ${s.title}?`}>{FEELS.map(([v, l]) => <button type="button" key={v} disabled={busy} aria-pressed={s.feel === v}
+    onClick={async () => { setBusy(true); await send('PATCH', `/sessions/${s.id}`, { feel: v }, v === 4 ? 'Danke. Die nächsten Tage werden leichter.' : 'Danke, ist notiert.'); setBusy(false); }}>{l}</button>)}</div>;
+}

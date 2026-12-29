@@ -7,7 +7,7 @@ import type { Race, Session } from '../shared/types.ts';
 const today = '2026-12-29';
 const profile = { hours_base: 7.7, hours_max: 10, cycle_start: monday(today), level: 'fortgeschritten' as const, ftp: 230, hr_max: 186 };
 const race: Race = { id: 'r1', profile_id: 'p', name: 'R', date: '2027-04-18', type: 'olympic', priority: 'A', location: null, goal: null };
-const full = (l: ReturnType<typeof buildSessions>): Session[] => l.map((s, i) => ({ ...s, id: String(i), profile_id: 'p', status: 'planned', moved: 0, activity_id: null }));
+const full = (l: ReturnType<typeof buildSessions>): Session[] => l.map((s, i) => ({ ...s, id: String(i), profile_id: 'p', status: 'planned', moved: 0, activity_id: null, feel: null }));
 const plan = full(buildSessions(profile, [race], new Set(), today));
 const ctx = { blocked: new Set<string>(), races: [race], today };
 const clashes = (l: Pick<Session, 'slot' | 'intensity' | 'date'>[]) => l.flatMap((a, i) => l.slice(i + 1).filter((b) => clash(a, b)).map((b) => `${a.date} ${a.slot} / ${b.date} ${b.slot}`));
