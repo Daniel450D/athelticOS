@@ -1,6 +1,6 @@
 {
   "name": "Athleten OS", "short_name": "Athleten OS", "lang": "de", "id": "/", "start_url": "/", "scope": "/",
-  "display": "standalone", "orientation": "portrait", "background_color": "#0b2f70", "theme_color": "#0b2f70",
+  "display": "standalone", "orientation": "portrait", "background_color": "#062a4c", "theme_color": "#062a4c",
   "description": "Triathlon-Training für die ganze Familie",
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },

@@ -59,10 +59,10 @@ ul, ol { list-style: none; padding: 0; }
 .facts dt { font-size: .8rem; color: var(--soft); } .facts dd { margin: 0; font-weight: 500; font-size: 1.05rem; }
 
 /* Hintergrund */
-.backdrop { position: fixed; inset: 0; height: 100lvh; z-index: -1; overflow: hidden; background: #0c2f6e; pointer-events: none; }
+.backdrop { position: fixed; inset: 0; height: 100lvh; z-index: -1; overflow: hidden; background: #0a3458; pointer-events: none; }
 .cam { position: absolute; inset: 0; transform-origin: 50% 40%; will-change: transform; }
-.photo { position: absolute; inset: 0; background: url(/bergsee.webp) 50% 60% / cover; }
-.backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(#081a4a80, transparent 42%, transparent 70%, #081228aa); }
+.photo { position: absolute; inset: 0; background: url(/hawaii.webp) 70% 60% / cover; }
+.backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(#06203f80, #06203f40 45%, transparent 60%, transparent 70%, #081228aa); }
 .shade { position: absolute; inset: 0; background: #081633; }
 
 /* Kopf: Aussage in zwei Sätzen */
@@ -70,7 +70,7 @@ ul, ol { list-style: none; padding: 0; }
 .who { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; font-weight: 500; }
 .headline { padding: 16px 0 20px; } .headline.tall { padding-top: 5svh; min-height: 44svh; }
 .headline h1 { font-size: clamp(2rem, 8.6vw, 3.1rem); line-height: 1.08; letter-spacing: -.04em; }
-.headline { text-shadow: 0 1px 22px #081a4acc; }
+.headline { text-shadow: 0 1px 22px #04142ccc; }
 input { min-width: 0; max-width: 100%; }
 .azure { color: var(--azure); }
 .over { color: #dbe7fb; margin-bottom: 8px; }

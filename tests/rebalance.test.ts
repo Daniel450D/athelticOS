@@ -60,3 +60,14 @@ describe('Umlegen', () => {
     expect(r.moves.find((m) => m.id === b.id)!.soft).toBe(true);
   });
 });
+
+it('langer Lauf in die Vorwoche umgelegt: nur eine aktive Erholung am Folgetag', () => {
+  const p = { ...profile, cycle_start: '2027-01-04' };
+  const key = '2027-01-04:longrun';
+  const fixed = [
+    { key, date: '2027-01-02', slot: 'longrun' as const, intensity: 2 as const, status: 'planned' as const },
+    { key: '2027-01-11:recovery', date: '2027-01-03', slot: 'recovery' as const, intensity: 1 as const, status: 'planned' as const },
+  ];
+  const out = buildSessions(p, [race], new Set(), today, undefined, fixed);
+  expect(out.filter((s) => s.date === '2027-01-03' && s.slot === 'recovery')).toHaveLength(0);
+});
