@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { addDays, fmtDay, fmtLong, monday } from '../../shared/dates.ts';
 import { amount, DISH, FOOD, type Food } from '../../shared/dishes.ts';
 import { shoppingList, type KitchenWeek, type When } from '../../shared/kitchen.ts';
-import { credits, DishPhoto, useKitchen } from '../ui/Fuel.tsx';
+import { DishPhoto, useKitchen } from '../ui/Fuel.tsx';
 import { Big, Card, Count } from '../ui/glass.tsx';
 import { I } from '../ui/icons.tsx';
 import { Seg, Sheet, useData } from '../ui/kit.tsx';
@@ -23,7 +23,7 @@ export function ShoppingCard() {
       <Card wide title={w.start === mo ? 'Einkauf für diese Woche' : 'Einkauf für nächste Woche'} pill={span(w)}>
         <Big unit={left ? (left === 1 ? 'Zutat fehlt noch' : 'Zutaten fehlen noch') : 'fehlt, alles eingekauft'}><Count v={left} /></Big>
         <span className="bar"><i style={{ width: `${items.length ? ((items.length - left) / items.length) * 100 : 0}%`, transition: 'width .4s' }} /></span>
-        {credits.length > 0 && <div className="strip" aria-hidden="true">{dishes.map((d) => <DishPhoto key={d} id={d} className="thumb" />)}</div>}
+        <div className="strip" aria-hidden="true">{dishes.map((d) => <DishPhoto key={d} id={d} className="thumb" />)}</div>
         <button className="btn main" onClick={() => setOpen(true)}>Einkaufsliste öffnen</button>
       </Card>
       <ShoppingSheet open={open} onClose={() => setOpen(false)} weeks={weeks} first={w.start} />
@@ -49,7 +49,7 @@ function ShoppingSheet({ open, onClose, weeks, first }: { open: boolean; onClose
         <li key={i.food}><button role="checkbox" aria-checked={on} onClick={() => tick(i.food, !on)}><span className="box">{on && <I n="check" size={16} />}</span><span className="t">{i.food === 'ei' ? 'Eier' : FOOD[i.food][0]}</span><span className="num soft">{i.food === 'ei' || i.food === 'banane' ? amount(i.food, i.grams).split(' ')[0] : amount(i.food, i.grams)}</span></button></li>); })}</ul></section>)}
       <p className="soft small">Gewürze, Kräuter, Öl und Salz stehen nicht auf der Liste.{' '}Die Mengen decken nur die Gerichte rund um das Training ab.</p>
       <section><h3 style={{ marginBottom: 10 }}>Gerichte der Woche</h3><ul className="menu">{meals(w).map(([d, m]) => <li key={d}><span className="small soft">{fmtLong(d)}</span>{(['before', 'after'] as When[]).map((x) => m[x] && <span key={x} className="dish-row"><DishPhoto id={m[x].dish} className="thumb" /><span><span className="small soft">{x === 'before' ? 'Vorher' : 'Nachher'}</span><br />{DISH.get(m[x].dish)?.name}</span></span>)}</li>)}</ul></section>
-      {credits.length > 0 && <details className="credits"><summary className="small soft">Bildnachweise</summary><ul>{credits.map((c) => <li key={c.id} className="small soft">{DISH.get(c.id)?.name}: <a href={c.url} target="_blank" rel="noreferrer">{c.title}</a>, {c.author}, {c.licenseUrl ? <a href={c.licenseUrl} target="_blank" rel="noreferrer">{c.license}</a> : c.license}{c.license.startsWith('CC BY') ? ', Ausschnitt' : ''}</li>)}</ul></details>}
+      <p className="small soft">Die Bilder sind mit KI erzeugte Beispiele.</p>
     </Sheet>
   );
 }

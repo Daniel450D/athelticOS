@@ -4,13 +4,8 @@ import type { Fuel, FuelTip } from '../../shared/fuel.ts';
 import type { Kitchen, When } from '../../shared/kitchen.ts';
 import { call } from '../lib/api.ts';
 import { useData } from './kit.tsx';
-import creditList from './bildnachweise.json';
 
-export interface Credit { id: string; title: string; author: string; license: string; licenseUrl: string | null; url: string }
-export const credits: Credit[] = creditList;
-const withPhoto = new Set(credits.map((c) => c.id));
-
-export const DishPhoto = ({ id, className = 'photo-dish' }: { id: string; className?: string }) => (withPhoto.has(id) ? <img className={className} src={`/gerichte/${id}.webp`} alt="" loading="lazy" decoding="async" /> : null);
+export const DishPhoto = ({ id, className = 'photo-dish' }: { id: string; className?: string }) => <img className={className} src={`/gerichte/${id}.webp`} alt="" loading="lazy" decoding="async" />;
 
 /** Schreibt in die gemeinsame Küche und übernimmt den neuen Stand. */
 export function useKitchen() {

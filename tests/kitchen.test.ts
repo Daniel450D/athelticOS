@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import credits_ from '../src/ui/bildnachweise.json';
 import { amount, DISH } from '../shared/dishes.ts';
 import { composeWeek, nextDish, shoppingList } from '../shared/kitchen.ts';
 import { buildSessions } from '../shared/planner.ts';
@@ -9,7 +8,6 @@ const profile = { hours_base: 7, hours_max: 10, cycle_start: '2027-01-04', level
 const plan = buildSessions(profile, [], new Set(), '2027-01-04');
 const weeks = Array.from({ length: 12 }, (_, i) => addDays('2027-01-04', i * 7));
 
-const credits = credits_ as { id: string; author: string; license: string; url: string }[];
 describe('Küche', () => {
   it('plant jeden Trainingstag, ohne schnelle Wiederholung und mit wenig Fleisch', () => {
     for (const w of weeks) {
@@ -32,9 +30,8 @@ describe('Küche', () => {
     expect(nextDish({ pool: 'rennen', dish: 'haferbrei-skyr' })).toBe('milchreis');
     expect([amount('ei', 330), amount('banane', 180), amount('reis', 1210), amount('sojadrink', 700)]).toEqual(['6 Eier', '1,5 Bananen', '1,3\u00a0kg', '700\u00a0ml']);
   });
-  it('nennt zu jedem Foto die Quelle', () => {
+  it('hat zu jedem Gericht genau ein Bild', () => {
     const pics = import.meta.glob('/public/gerichte/*.webp');
-    expect(Object.keys(pics).sort()).toEqual(credits.map((c) => `/public/gerichte/${c.id}.webp`).sort());
-    for (const c of credits) { expect(DISH.has(c.id), c.id).toBe(true); expect(c.author && c.license && c.url, c.id).toBeTruthy(); }
+    expect(Object.keys(pics).sort()).toEqual([...DISH.keys()].map((id) => `/public/gerichte/${id}.webp`).sort());
   });
 });
