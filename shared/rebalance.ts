@@ -1,5 +1,5 @@
 import { addDays, diffDays, monday, weekday } from './dates.ts';
-import type { Race, Session } from './types.ts';
+import { dayAllows, type DayRule, type Race, type Session } from './types.ts';
 
 /** Eine Änderung am Plan. `soft` macht aus Intervallen eine lockere Einheit. */
 export interface Move { id: string; date: string; soft: boolean }
@@ -23,7 +23,7 @@ export function clash(a: S, b: S): boolean {
   return !(weekendPair && [a, b].every((x) => weekday(x.date) >= 5));
 }
 
-interface Ctx { blocked: Set<string>; races: Race[]; today: string }
+interface Ctx { blocked: Set<string>; races: Race[]; today: string; rules?: DayRule[] }
 type State = Map<string, { date: string; soft: boolean }>;
 
 /** Mitwandernde Einheiten: Koppellauf mit der Ausfahrt, Erholung nach dem langen Lauf. */
@@ -91,7 +91,7 @@ export function rebalance(all: Session[], moving: Session, target: string, ctx: 
       if (st.has(s.id)) continue;
       for (let i = 0; i < 7; i++) {
         const d = addDays(monday(s.date), i);
-        if (d === s.date || d < ctx.today || ctx.blocked.has(d) || ctx.races.some((r) => r.date === d)) continue;
+        if (d === s.date || d < ctx.today || ctx.blocked.has(d) || !dayAllows(ctx.rules, i, s.sport) || ctx.races.some((r) => r.date === d)) continue;
         out.push(put(st, s, d));
       }
     }

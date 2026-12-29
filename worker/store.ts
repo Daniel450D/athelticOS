@@ -98,6 +98,7 @@ export class FamilyStore extends DurableObject {
   /** Ergänzt ältere Datenbanken. Jeder Schritt läuft genau einmal. */
   private migrate() {
     if (!this.one("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'feel'")) this.run('ALTER TABLE sessions ADD COLUMN feel INTEGER');
+    if (!this.one("SELECT 1 FROM pragma_table_info('profiles') WHERE name = 'day_rules'")) this.run('ALTER TABLE profiles ADD COLUMN day_rules TEXT');
     if (!this.one("SELECT 1 FROM pragma_table_info('races') WHERE name = 'km'")) { this.run('ALTER TABLE races ADD COLUMN km REAL'); this.run('ALTER TABLE races ADD COLUMN climb INTEGER'); }
     // Einmaliger Wunschstart: Vor dem 4. Januar 2027 angelegte Pläne beginnen an diesem Montag.
     const start = '2027-01-04';
@@ -265,6 +266,8 @@ export class FamilyStore extends DurableObject {
     const p = this.one<Profile & { created?: number; calendar_synced?: string | null }>('SELECT * FROM profiles WHERE id = ?', id);
     if (!p) throw new HttpError(404, 'Dieses Profil gibt es nicht mehr.');
     delete p.created; delete p.calendar_synced;
+    const raw = p.day_rules as unknown as string | null;
+    p.day_rules = raw ? JSON.parse(raw) : Array(7).fill(null);
     return p;
   }
   private readProfile(b: any) {
@@ -291,7 +294,7 @@ export class FamilyStore extends DurableObject {
   private createProfile(b: any): ProfileData {
     if (this.one<{ n: number }>('SELECT count(*) AS n FROM profiles')!.n >= 8) bad('Mehr als acht Profile sind nicht möglich.');
     const v = this.readProfile(b); const id = crypto.randomUUID();
-    this.run('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)', id, v.name, v.birth_year, v.height_cm, v.target_weight, v.level,
+    this.run('INSERT INTO profiles (id, name, birth_year, height_cm, target_weight, level, hours_max, hours_base, cycle_start, hr_max, ftp, calendar_url, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', id, v.name, v.birth_year, v.height_cm, v.target_weight, v.level,
       v.hours_max, suggestBase(null, v.hours_max), this.today() === monday(this.today()) ? this.today() : addDays(monday(this.today()), 7), v.hr_max, v.ftp, v.calendar_url, Date.now());
     const kg = optNumber(b.weight, 20, 350, 'Das Gewicht');
     if (kg) this.run("INSERT INTO weights VALUES (?, ?, ?, 'manuell')", id, this.today(), kg);
@@ -301,9 +304,16 @@ export class FamilyStore extends DurableObject {
   }
   private updateProfile(p: Profile, b: any) {
     const v = this.readProfile(b);
+    if (b.day_rules !== undefined) {
+      const ok = Array.isArray(b.day_rules) && b.day_rules.length === 7 && b.day_rules.every((r: unknown) => r === null || ['swim', 'bike', 'run', 'strength', 'off'].includes(r as string));
+      if (!ok) bad('Die festen Tage sind ungültig.');
+    }
     const base = v.hours_max === p.hours_max ? p.hours_base : suggestBase(this.recentHours(p.id), v.hours_max);
     this.run('UPDATE profiles SET name=?, birth_year=?, height_cm=?, target_weight=?, level=?, hours_max=?, hours_base=?, hr_max=?, ftp=?, calendar_url=? WHERE id=?',
       v.name, v.birth_year, v.height_cm, v.target_weight, v.level, v.hours_max, base, v.hr_max, v.ftp, v.calendar_url, p.id);
+    if (b.day_rules !== undefined) {
+      this.run('UPDATE profiles SET day_rules = ? WHERE id = ?', JSON.stringify(b.day_rules), p.id);
+    }
     if (v.calendar_url !== p.calendar_url) {
       this.run("DELETE FROM blocks WHERE profile_id = ? AND source = 'kalender'", p.id);
       this.run('UPDATE profiles SET calendar_synced = NULL WHERE id = ?', p.id);

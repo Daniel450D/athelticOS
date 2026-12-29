@@ -3,6 +3,9 @@ export type Sport = 'swim' | 'bike' | 'run' | 'strength' | 'other';
 export type PlanSport = Exclude<Sport, 'other'>;
 export type Level = 'einstieg' | 'fortgeschritten' | 'erfahren';
 
+/** Vorgabe für einen Wochentag: nur diese Sportart, trainingsfrei oder nichts Besonderes */
+export type DayRule = PlanSport | 'off' | null;
+
 export interface Profile {
   id: string;
   name: string;
@@ -19,6 +22,8 @@ export interface Profile {
   hr_max: number | null;
   ftp: number | null;
   calendar_url: string | null;
+  /** Sieben Einträge, Montag bis Sonntag */
+  day_rules: DayRule[];
 }
 
 export type RaceType =
@@ -109,6 +114,9 @@ export interface ProfileSummary {
 }
 
 export const SPORTS: PlanSport[] = ['swim', 'bike', 'strength', 'run'];
+/** Passt die Sportart zur Vorgabe für diesen Tag (0 = Montag)? */
+export const dayAllows = (rules: DayRule[] | undefined, day: number, sport: Sport) => !rules?.[day] || rules[day] === sport;
+
 export const SPORT_NAME: Record<Sport, string> = {
   swim: 'Schwimmen', bike: 'Radfahren', run: 'Laufen', strength: 'Athletik', other: 'Sonstiges',
 };
@@ -135,3 +143,5 @@ export const RACE_GROUP: Record<RaceGroup, { name: string; types: RaceType[] }> 
 export const groupOf = (t: RaceType) => (Object.keys(RACE_GROUP) as RaceGroup[]).find((g) => RACE_GROUP[g].types.includes(t))!;
 export const raceDist = (r: Pick<Race, 'type' | 'km' | 'climb'>) =>
   r.km ? `${r.km.toLocaleString('de-DE')} km${r.climb ? `, ${r.climb.toLocaleString('de-DE')} hm` : ''}` : RACE_DIST[r.type];
+
+export const ruleText = (r: DayRule) => (r === null ? 'Alles möglich' : r === 'off' ? 'Trainingsfrei' : `Nur ${SPORT_NAME[r]}`);
