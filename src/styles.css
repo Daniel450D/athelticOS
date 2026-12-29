@@ -89,6 +89,9 @@ ul, ol { list-style: none; padding: 0; }
 .days button[aria-pressed='true'] { background: var(--raised); } .days .today { font-weight: 700; } .days .d { font-size: .78rem; color: var(--soft); }
 .dots { display: flex; gap: 3px; min-height: 8px; } .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
 
+.days.pick { grid-template-columns: repeat(4, 1fr); gap: 6px; } .days.pick button { background: var(--surface); } .days.pick button[aria-pressed='true'] { background: var(--foam); color: #0b161b; } .days.pick button[aria-pressed='true'] .d { color: #2c464e; }
+.sheet .panel { background: #17272f; }
+
 .fuel { display: grid; gap: 2px; border-radius: var(--r); overflow: hidden; }
 .fuel > div { background: var(--surface); padding: 16px 18px; } .fuel strong { display: block; font-size: 1.12rem; font-stretch: 108%; margin: 1px 0 4px; }
 @media (min-width: 620px) { .fuel.two { grid-template-columns: 1fr 1fr; } }

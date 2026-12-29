@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { addDays, isIsoDate, monday, todayIn, diffDays } from '../shared/dates.ts';
-import { buildSessions, buildWeeks, RACE_SPEC, suggestBase } from '../shared/planner.ts';
+import { buildSessions, buildWeeks, RACE_SPEC, suggestBase, type FixedSession } from '../shared/planner.ts';
+import { buildSteps, softTitle } from '../shared/workouts.ts';
 import type { Activity, ActivityInput, Block, Connection, Profile, ProfileData, ProfileSummary, Race, Session, Weight } from '../shared/types.ts';
 import { GarminError, isTokens, normalizeActivity, normalizeWeight, pull, type GarminTokens } from './garmin.ts';
 
@@ -156,6 +157,7 @@ export class FamilyStore extends DurableObject {
       else throw new HttpError(404, 'Nicht gefunden.');
       return json(this.data(p));
     }
+    if (sub === 'sessions' && subId === 'move' && m === 'POST') { this.moveSessions(p, body.moves); return json(this.data(p)); }
     if (sub === 'sessions' && subId && m === 'PATCH') { this.patchSession(p, subId, body); return json(this.data(p)); }
     if (sub === 'plan' && m === 'POST') { this.restartPlan(p); return json(this.data(this.profile(id))); }
     if (sub === 'blocks') {
@@ -324,7 +326,9 @@ export class FamilyStore extends DurableObject {
   private replan(p: Profile) {
     const today = this.today();
     const blocked = new Set(this.all<{ date: string }>('SELECT DISTINCT date FROM blocks WHERE profile_id = ? AND date >= ?', p.id, today).map((b) => b.date));
-    const plan = buildSessions(p, this.races(p.id), blocked, today);
+    const races = this.races(p.id);
+    const fixed = this.all<FixedSession>("SELECT key, date, slot, intensity, status FROM sessions WHERE profile_id = ? AND date >= ? AND (date < ? OR status != 'planned' OR moved = 1)", p.id, addDays(monday(today), -7), today);
+    const plan = buildSessions(p, races, blocked, today, buildWeeks(p, races, today), fixed);
     this.ctx.storage.transactionSync(() => {
       this.run("DELETE FROM sessions WHERE profile_id = ? AND date >= ? AND status = 'planned' AND moved = 0", p.id, today);
       for (const s of plan) {
@@ -352,15 +356,32 @@ export class FamilyStore extends DurableObject {
       const st = oneOf(b.status, ['planned', 'done', 'skipped'] as const, 'Der Status');
       this.run('UPDATE sessions SET status = ?, activity_id = CASE WHEN ? = \'done\' THEN activity_id ELSE NULL END WHERE id = ?', st, st, sid);
     }
-    if (b.date !== undefined) {
-      const d = date(b.date);
-      if (Math.abs(diffDays(s.date, d)) > 14) bad('Verschieben geht um höchstens 14 Tage.');
-      this.run('UPDATE sessions SET date = ?, moved = 1 WHERE id = ?', d, sid);
-      // Die aktive Erholung bleibt am Tag nach dem langen Lauf.
-      if (s.slot === 'longrun') {
-        this.run("UPDATE sessions SET date = ?, moved = 1 WHERE profile_id = ? AND slot = 'recovery' AND date = ? AND status = 'planned'", addDays(d, 1), p.id, addDays(s.date, 1));
+    if (b.date !== undefined) bad('Bitte die App neu laden, dann noch einmal umlegen.');
+  }
+  /** Legt eine Einheit samt den vorgeschlagenen Anpassungen in einem Schritt um. */
+  private moveSessions(p: Profile, list: unknown) {
+    if (!Array.isArray(list) || !list.length || list.length > 20) return bad('Ungültige Änderung.');
+    const today = this.today();
+    const moves = list.map((m: any) => {
+      const s = this.sessions('id = ? AND profile_id = ?', String(m?.id), p.id)[0];
+      if (!s) throw new HttpError(409, 'Der Plan hat sich inzwischen geändert. Bitte noch einmal umlegen.');
+      const d = date(m.date);
+      if (s.status !== 'planned' || s.slot === 'race') bad('Nur geplante Einheiten lassen sich umlegen.');
+      if (d < today) bad('Dieser Tag ist schon vorbei.');
+      if (Math.abs(diffDays(s.date, d)) > 14) bad('Umlegen geht um höchstens 14 Tage.');
+      const soft = m.soft === true;
+      if (soft && s.slot !== 'runq' && s.slot !== 'bikeq') bad('Diese Einheit lässt sich nicht lockerer machen.');
+      return { s, d, soft };
+    });
+    this.ctx.storage.transactionSync(() => {
+      for (const { s, d, soft } of moves) {
+        this.run('UPDATE sessions SET date = ?, moved = 1 WHERE id = ?', d, s.id);
+        if (soft) {
+          const steps = buildSteps({ slot: s.slot, minutes: s.minutes, step: 0, phase: 'grundlage', raceType: null, level: p.level, ftp: p.ftp, hrMax: p.hr_max, variant: 0 });
+          this.run('UPDATE sessions SET title = ?, intensity = 2, steps = ? WHERE id = ?', softTitle(s.slot), JSON.stringify(steps), s.id);
+        }
       }
-    }
+    });
   }
   private addBlocks(p: Profile, b: any) {
     const from = date(b.from); const to = date(b.to ?? b.from); const n = diffDays(from, to);

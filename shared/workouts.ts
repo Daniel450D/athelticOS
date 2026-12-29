@@ -14,6 +14,9 @@ const pulse = (c: Ctx, lo: number, hi: number) =>
 
 const REPS: Record<Level, number> = { einstieg: 0.75, fortgeschritten: 1, erfahren: 1.3 };
 
+/** Name der lockeren Fassung einer Tempoeinheit */
+export const softTitle = (slot: Slot) => (slot === 'runq' ? 'Lockerer Lauf' : 'Lockeres Rollen');
+
 export function buildSteps(c: Ctx): Step[] {
   const hard = c.step > 0;
   const s = Math.max(1, c.step);
