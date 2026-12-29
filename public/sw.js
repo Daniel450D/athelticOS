@@ -31,8 +31,8 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(networkFirst(e.request, DATA, url.pathname));
   } else if (e.request.mode === 'navigate') {
     e.respondWith(networkFirst(e.request, SHELL, '/'));
-  } else if (url.pathname.startsWith('/assets/') || url.pathname === '/hawaii.webp') {
-    // Dateinamen enthalten einen Hash und ändern ihren Inhalt nie.
+  } else if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/gerichte/') || url.pathname === '/hawaii.webp') {
+    // Dateien mit festem Inhalt. Wer ein Bild austauscht, gibt ihm einen neuen Namen oder erhöht SHELL.
     e.respondWith(caches.open(SHELL).then(async (c) => {
       const hit = await c.match(e.request);
       if (hit) return hit;

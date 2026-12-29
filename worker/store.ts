@@ -2,6 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { addDays, isIsoDate, monday, todayIn, diffDays } from '../shared/dates.ts';
 import { buildSessions, buildWeeks, RACE_SPEC, suggestBase, type FixedSession } from '../shared/planner.ts';
 import { adapt, adaptWeeks } from '../shared/adapt.ts';
+import { DISH, FOOD, type Food } from '../shared/dishes.ts';
+import { composeWeek, dayPools, nextDish, shoppingList, type Kitchen, type KitchenWeek, type MealDays } from '../shared/kitchen.ts';
 import { toEvent } from '../shared/intervals.ts';
 import { buildSteps, softTitle } from '../shared/workouts.ts';
 import type { Activity, ActivityInput, Block, Connection, Link, Profile, ProfileData, ProfileSummary, Race, Session, Weight } from '../shared/types.ts';
@@ -33,6 +35,7 @@ CREATE INDEX IF NOT EXISTS blocks_date ON blocks (profile_id, date);
 CREATE TABLE IF NOT EXISTS connections (profile_id TEXT PRIMARY KEY, provider TEXT NOT NULL, tokens TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS intervals (profile_id TEXT PRIMARY KEY, api_key TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT, dirty INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS pushed (profile_id TEXT NOT NULL, id TEXT NOT NULL, date TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (profile_id, id));
+CREATE TABLE IF NOT EXISTS kitchen (week TEXT PRIMARY KEY, days TEXT NOT NULL, bought TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pairings (code TEXT PRIMARY KEY, profile_id TEXT NOT NULL, expires INTEGER NOT NULL);
 `;
 
@@ -150,6 +153,7 @@ export class FamilyStore extends DurableObject {
       if (!(await this.checkPassword(String(body.old ?? '')))) throw new HttpError(403, 'Das bisherige Passwort stimmt nicht.');
       return this.setPassword(url, body.password);
     }
+    if (a === 'kitchen' && m === 'PUT') { this.saveKitchen(body); return json(this.kitchen()); }
     if (a === 'export' && m === 'GET') return this.exportAll();
     if (a !== 'profiles') throw new HttpError(404, 'Nicht gefunden.');
 
@@ -328,7 +332,7 @@ export class FamilyStore extends DurableObject {
   private data(p: Profile): ProfileData {
     const today = this.today(); const races = this.races(p.id);
     return {
-      profile: p, races, ...this.outlook(p, races),
+      profile: p, races, ...this.outlook(p, races), kitchen: this.kitchen(),
       sessions: this.sessions('profile_id = ? AND date >= ?', p.id, addDays(today, -120)),
       activities: this.all<Activity>('SELECT * FROM activities WHERE profile_id = ? AND date >= ? ORDER BY start DESC', p.id, addDays(today, -400)),
       weights: this.all<Weight>('SELECT date, kg, source FROM weights WHERE profile_id = ? ORDER BY date', p.id),
@@ -626,11 +630,64 @@ export class FamilyStore extends DurableObject {
     }
   }
 
+  // ---------- Küche: Gerichte und Einkauf für den ganzen Haushalt ----------
+  private household(week: string) {
+    return this.all<Pick<Session, 'date' | 'slot' | 'sport' | 'minutes' | 'intensity'>>(
+      "SELECT date, slot, sport, minutes, intensity FROM sessions WHERE date BETWEEN ? AND ? AND status != 'skipped' ORDER BY profile_id, key", week, addDays(week, 6));
+  }
+  private saveWeek(w: Pick<KitchenWeek, 'start' | 'days' | 'bought'>) {
+    this.run('INSERT INTO kitchen VALUES (?,?,?) ON CONFLICT (week) DO UPDATE SET days = excluded.days, bought = excluded.bought', w.start, JSON.stringify(w.days), JSON.stringify(w.bought));
+  }
+  /**
+   * Solange niemand etwas abgehakt oder getauscht hat, folgen die Gerichte dem
+   * Plan. Danach bleiben sie stehen, damit der Einkauf passt.
+   */
+  private kitchenWeek(start: string): KitchenWeek {
+    const today = this.today(); const from = start > today ? start : today;
+    const row = this.one<{ days: string; bought: string }>('SELECT days, bought FROM kitchen WHERE week = ?', start);
+    let days: MealDays = row ? JSON.parse(row.days) : {}; const bought: KitchenWeek['bought'] = row ? JSON.parse(row.bought) : {};
+    const sessions = this.household(start);
+    const fixed = Object.keys(bought).length > 0 || Object.values(days).some((d) => d.before?.swapped || d.after?.swapped);
+    if (!fixed) {
+      const fresh = composeWeek(sessions, start, from, days);
+      if (JSON.stringify(fresh) !== JSON.stringify(days)) { days = fresh; this.saveWeek({ start, days, bought }); }
+    }
+    const is = Object.entries(days).filter(([d]) => d >= from).flatMap(([d, m]) => Object.entries(m).map(([w, v]) => `${d} ${w} ${v!.pool}`)).sort().join();
+    return { start, days, bought, stale: is !== dayPools(sessions, start, from).map((x) => x.join(' ')).sort().join() };
+  }
+  private kitchen(): Kitchen {
+    const today = this.today(); const mo = monday(today); const week = this.kitchenWeek(mo);
+    // Ab Freitag steht auch die nächste Woche da, sonst nur, wenn diese leer ist.
+    const next = diffDays(mo, today) >= 4 || !Object.keys(week.days).some((d) => d >= today);
+    return { persons: Number(this.one<{ value: string }>("SELECT value FROM meta WHERE key = 'persons'")?.value ?? 2), weeks: next ? [week, this.kitchenWeek(addDays(mo, 7))] : [week] };
+  }
+  private saveKitchen(b: any) {
+    if (b.persons !== undefined) {
+      if (!Number.isInteger(b.persons) || b.persons < 1 || b.persons > 8) bad('Bitte 1 bis 8 Personen wählen.');
+      this.run("INSERT INTO meta VALUES ('persons', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(b.persons)); return;
+    }
+    const k = this.kitchen(); const w = k.weeks.find((x) => x.start === b.week);
+    if (!w) return bad('Diese Woche ist nicht mehr offen. Bitte lade neu.');
+    if (typeof b.food === 'string') {
+      if (!Object.hasOwn(FOOD, b.food)) bad('Unbekannte Zutat.');
+      const f = b.food as Food; const need = shoppingList(w, k.persons).flatMap((g) => g.items).find((i) => i.food === f)?.grams;
+      if (b.bought === true && need) w.bought[f] = need; else delete w.bought[f];
+    } else if (b.swap && (b.swap.when === 'before' || b.swap.when === 'after')) {
+      const day = isIsoDate(b.swap.date) && Object.hasOwn(w.days, b.swap.date) ? w.days[b.swap.date] : undefined;
+      const meal = day?.[b.swap.when as 'before' | 'after'];
+      if (!meal || !DISH.has(meal.dish)) return bad('Dieses Gericht gibt es nicht mehr. Bitte lade neu.');
+      meal.dish = nextDish(meal); meal.swapped = true;
+    } else if (b.renew === true) {
+      const today = this.today(); w.days = composeWeek(this.household(w.start), w.start, w.start > today ? w.start : today, w.days);
+    } else bad('Ungültige Anfrage.');
+    this.saveWeek(w);
+  }
+
   // ---------- Sicherung ----------
   private exportAll() {
     const out: Record<string, unknown> = { exported: new Date().toISOString() };
     // Ohne Passwort, Anmeldungen und Zugänge zu Garmin und Intervals.icu
-    for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks']) out[t] = this.all(`SELECT * FROM ${t}`);
+    for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks', 'kitchen']) out[t] = this.all(`SELECT * FROM ${t}`);
     return json(out, 200, { 'Content-Disposition': `attachment; filename="athleten-os-${this.today()}.json"` });
   }
 }

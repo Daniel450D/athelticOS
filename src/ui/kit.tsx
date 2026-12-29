@@ -11,7 +11,7 @@ export interface Ctx {
   data: ProfileData; today: string;
   /** Schickt eine Änderung an den Server und übernimmt den neuen Stand. */
   send: (method: string, path: string, body?: unknown, done?: string) => Promise<boolean>;
-  setData: (d: ProfileData) => void; toast: (m: string) => void;
+  setData: React.Dispatch<React.SetStateAction<ProfileData | null>>; toast: (m: string) => void;
   go: (tab: string) => void; leave: () => void; openSession: (s: Session) => void; openSettings: () => void;
 }
 export const DataCtx = createContext<Ctx>(null!);

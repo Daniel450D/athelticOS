@@ -22,7 +22,7 @@ export function SessionSheet({ session, onClose }: { session: Session | null; on
       {done && <p>Erledigt mit „{done.name}“, {fmtDuration(done.seconds)}.</p>}
       {s.status === 'done' && s.slot !== 'race' && <div className="stack"><h3>Wie war’s?</h3><FeelPick s={s} /><p className="soft small">Danach richtet sich, wie viel in den nächsten Tagen ansteht.</p></div>}
       {!move && <><ol className="steps">{s.steps.map((x, i) => <li key={i}><b className="num">{x.label}</b><span className="soft">{x.detail}</span></li>)}</ol>
-      <div className="stack"><h3>Ernährung</h3><FuelView fuel={fuelFor(s, data.weights.at(-1)?.kg ?? null)} /></div></>}
+      <div className="stack"><h3>Ernährung</h3><FuelView fuel={fuelFor(s, data.weights.at(-1)?.kg ?? null)} date={s.date} /></div></>}
       {s.slot !== 'race' && (move
         ? <Rearrange s={s} onBack={() => setMove(false)} onDone={onClose} />
         : <div className="stack">

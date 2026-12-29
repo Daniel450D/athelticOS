@@ -5,6 +5,7 @@ import { fuelFor } from '../../shared/fuel.ts';
 import { fmtDuration, fmtNum, formCurve, formScore, formText, weeklyVolume } from '../../shared/metrics.ts';
 import { PHASE_NAME, SPORT_NAME } from '../../shared/types.ts';
 import { FuelView } from '../ui/Fuel.tsx';
+import { ShoppingCard } from './Shopping.tsx';
 import { Big, Card, Count, Headline, Ring } from '../ui/glass.tsx';
 import { I } from '../ui/icons.tsx';
 import { color, FeelPick, SessionRow, useData } from '../ui/kit.tsx';
@@ -47,7 +48,8 @@ export function Today() {
           {list.map((s) => <SessionRow key={s.key} s={s} onOpen={() => openSession(s)} />)}
           {!list.length && !block && <p className="soft">{day < start ? `Dein Plan startet am ${fmtLong(start)}.` : day < today && !data.sessions.some((s) => s.date < today) ? 'Dein Plan hat heute begonnen.' : 'Kein Training geplant. Genieß den freien Tag.'}</p>}
         </Card>
-        {main && <Card wide title={main.slot === 'race' ? 'Essen rund um das Rennen' : `Essen rund um: ${main.title}`}><FuelView fuel={fuelFor(main, kg)} /></Card>}
+        <ShoppingCard />
+        {main && <Card wide title={main.slot === 'race' ? 'Essen rund um das Rennen' : `Essen rund um: ${main.title}`}><FuelView fuel={fuelFor(main, kg)} date={day} /></Card>}
         {score !== null && form && base && <Card title="Form" pill={formText(score)[0].replace('.', '')} foot="Berechnet aus deinen Trainings, ohne Schlaf und HRV.">
           <div className="ringrow"><Ring value={score} label="Form" /><ul className="kv num"><li><span className="soft">Fitness</span><b>{fmtNum(base.fitness, 0)}</b></li><li><span className="soft">Ermüdung</span><b>{fmtNum(base.fatigue, 0)}</b></li><li><span className="soft">Bilanz</span><b>{form.form >= 0.5 ? '+' : form.form <= -0.5 ? '−' : ''}{fmtNum(Math.abs(form.form), 0)}</b></li></ul></div>
           <p>{formText(score)[1]}</p></Card>}
