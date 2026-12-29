@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Muss mit dem Worker-Namen im Cloudflare-Dashboard übereinstimmen.
+  "name": "athleten-os",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Baut die Oberfläche vor jedem Deploy.
+  "build": { "command": "npm run build", "watch_dir": ["src", "shared", "worker"] },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // Die Datenbank: ein SQLite Durable Object, das beim ersten Deploy
+  // automatisch entsteht. Es muss nichts angelegt oder eingetragen werden.
+  "durable_objects": { "bindings": [{ "name": "FAMILY", "class_name": "FamilyStore" }] },
+  "vars": { "JURISDICTION": "eu" },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FamilyStore"] }],
+  // Garmin-Abgleich viermal täglich (UTC)
+  "triggers": { "crons": ["15 4,10,16,20 * * *"] },
+  "observability": { "enabled": false }
+}

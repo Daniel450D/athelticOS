@@ -1,0 +1,44 @@
+# Athleten OS
+
+Triathlon-Training für die Familie als installierbare Web-App (PWA): Profile, Trainingsplan im 3+1-Rhythmus, mehrere Wettkämpfe, Garmin-Abgleich, Zwift, Gewicht und BMI, Ernährung vor und nach dem Training.
+
+## In Betrieb nehmen
+
+Oberfläche, Server und Datenbank laufen zusammen in einem Cloudflare Worker. Der kostenlose Tarif ist dafür vorgesehen.
+
+1. Bei [Cloudflare](https://dash.cloudflare.com/sign-up) ein Konto anlegen.
+2. **Workers & Pages → Create application → GitHub** wählen und dieses Repository verbinden.
+3. Als Projektnamen `athleten-os` eintragen, den Rest unverändert lassen und **Save and Deploy** drücken.
+4. Die angezeigte Adresse `https://athleten-os.<konto>.workers.dev` sofort öffnen und das Familienpasswort festlegen. Wer die Adresse zuerst öffnet, legt es fest.
+5. Am Handy: iPhone in Safari **Teilen → Zum Home-Bildschirm**, Android in Chrome **Menü → App installieren**.
+
+Danach geht jeder Push auf `main` automatisch live.
+
+## Daten verbinden
+
+**Garmin.** Garmin hat für Privatpersonen keine offizielle Schnittstelle. Die App nutzt dieselben Aufrufe wie die Garmin-Connect-App (über [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) angemeldet). Garmin kann das jederzeit ändern. Die erste Anmeldung läuft einmal pro Person am Computer; den fertigen Befehl zeigt die App unter *Einstellungen → Garmin Connect*. Das Passwort geht nur an Garmin, die App erhält einen Zugriffsschlüssel. Danach gleicht sie viermal täglich ab.
+
+**Zwift.** Zwift in den [Zwift-Verbindungen](https://www.zwift.com/settings/connections) mit Garmin Connect koppeln. Fahrten kommen dann über Garmin mit. Alternativ FIT-Dateien importieren.
+
+**Kalender.** Einen iCal-Link hinterlegen (Google, Apple, Outlook). Der Plan weicht vollen Tagen aus.
+
+## Datenschutz
+
+Dieses Repository ist öffentlich und enthält nur Code. Alle Trainings- und Gewichtsdaten liegen in der Datenbank eures Cloudflare-Kontos (SQLite Durable Object, EU) und sind durch das Familienpasswort geschützt. Exporte nie in dieses Repository legen.
+
+## So plant die App
+
+- Drei Wochen steigender Umfang (100, 108, 116 %), dann eine Erholungswoche (60 %). Von Block zu Block etwa 7 % mehr, nie über die eingestellten Höchststunden.
+- Schwimmen freitags, lange Ausfahrt samstags, langer Lauf sonntags, am Tag danach immer aktive Erholung. Calisthenics donnerstags, Rumpfstabilität zusätzlich ab 6 Wochenstunden.
+- Hauptziele bekommen 1 bis 3 Wochen Tapering und danach eine Regenerationswoche. Zwischenziele entlasten nur ihre Woche.
+- Erledigte, ausgelassene und von Hand verschobene Einheiten bleiben beim Neuplanen erhalten.
+
+Die Logik steht in `shared/planner.ts`, die Einheiten in `shared/workouts.ts`, die Ernährung in `shared/fuel.ts`. Die Hinweise ersetzen keine ärztliche Beratung.
+
+## Entwicklung
+
+```bash
+npm install
+npm run dev    # http://localhost:8787, eigene lokale Datenbank
+npm test
+```

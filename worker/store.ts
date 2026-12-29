@@ -1,0 +1,506 @@
+import { DurableObject } from 'cloudflare:workers';
+import { addDays, isIsoDate, monday, todayIn, diffDays } from '../shared/dates.ts';
+import { buildSessions, buildWeeks, RACE_SPEC, suggestBase } from '../shared/planner.ts';
+import type { Activity, ActivityInput, Block, Connection, Profile, ProfileData, ProfileSummary, Race, Session, Weight } from '../shared/types.ts';
+import { GarminError, isTokens, normalizeActivity, normalizeWeight, pull, type GarminTokens } from './garmin.ts';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS logins (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS attempts (ip TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS profiles (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, birth_year INTEGER, height_cm REAL, target_weight REAL,
+  level TEXT NOT NULL, hours_max REAL NOT NULL, hours_base REAL NOT NULL, cycle_start TEXT NOT NULL,
+  hr_max INTEGER, ftp INTEGER, calendar_url TEXT, calendar_synced TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS weights (profile_id TEXT NOT NULL, date TEXT NOT NULL, kg REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY (profile_id, date));
+CREATE TABLE IF NOT EXISTS races (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL, type TEXT NOT NULL, priority TEXT NOT NULL, location TEXT, goal TEXT);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL, sport TEXT NOT NULL,
+  title TEXT NOT NULL, minutes INTEGER NOT NULL, intensity INTEGER NOT NULL, steps TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'planned', moved INTEGER NOT NULL DEFAULT 0, activity_id TEXT, UNIQUE (profile_id, key));
+CREATE INDEX IF NOT EXISTS sessions_date ON sessions (profile_id, date);
+CREATE TABLE IF NOT EXISTS activities (
+  profile_id TEXT NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, date TEXT NOT NULL, start TEXT NOT NULL, sport TEXT NOT NULL,
+  type TEXT NOT NULL, name TEXT NOT NULL, seconds INTEGER NOT NULL, meters INTEGER, hr_avg INTEGER, hr_max INTEGER,
+  power_avg INTEGER, power_norm INTEGER, elevation INTEGER, calories INTEGER, PRIMARY KEY (profile_id, id));
+CREATE INDEX IF NOT EXISTS activities_date ON activities (profile_id, date);
+CREATE TABLE IF NOT EXISTS blocks (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, date TEXT NOT NULL, label TEXT NOT NULL, source TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS blocks_date ON blocks (profile_id, date);
+CREATE TABLE IF NOT EXISTS connections (profile_id TEXT PRIMARY KEY, provider TEXT NOT NULL, tokens TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS pairings (code TEXT PRIMARY KEY, profile_id TEXT NOT NULL, expires INTEGER NOT NULL);
+`;
+
+const YEAR = 365 * 86400;
+const COOKIE = 'aos';
+const PBKDF2_ROUNDS = 25_000; // passt ins CPU-Budget des kostenlosen Tarifs
+const MAX_BODY = 4_000_000;
+
+class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+const bad = (m: string): never => { throw new HttpError(400, m); };
+
+const hex = (b: ArrayBuffer | Uint8Array) => [...(b instanceof Uint8Array ? b : new Uint8Array(b))].map((x) => x.toString(16).padStart(2, '0')).join('');
+const random = (n: number) => hex(crypto.getRandomValues(new Uint8Array(n)));
+const sha = async (s: string) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+async function derive(pw: string, salt: string): Promise<string> {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: PBKDF2_ROUNDS }, k, 256));
+}
+function same(a: string, b: string) {
+  let d = a.length ^ b.length;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i % b.length);
+  return d === 0;
+}
+
+const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } });
+
+const text = (v: unknown, max: number, field: string): string => {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return s && s.length <= max ? s : bad(`Bitte ${field} angeben.`);
+};
+const optText = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+const number = (v: unknown, lo: number, hi: number, field: string): number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : bad(`${field} muss zwischen ${lo} und ${hi} liegen.`);
+const optNumber = (v: unknown, lo: number, hi: number, field: string) => (v === null || v === undefined ? null : number(v, lo, hi, field));
+const oneOf = <T extends string>(v: unknown, list: readonly T[], field: string): T => (list.includes(v as T) ? (v as T) : bad(`${field} ist ungültig.`));
+const date = (v: unknown): string => (isIsoDate(v) ? v : bad('Bitte ein gültiges Datum angeben.'));
+
+export class FamilyStore extends DurableObject {
+  private sql: SqlStorage;
+  private syncing = new Map<string, Promise<void>>();
+
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(SCHEMA);
+  }
+
+  private all<T>(q: string, ...p: unknown[]): T[] { return this.sql.exec(q, ...(p as SqlStorageValue[])).toArray() as unknown as T[]; }
+  private one<T>(q: string, ...p: unknown[]): T | null { return this.all<T>(q, ...p)[0] ?? null; }
+  private run(q: string, ...p: unknown[]) { this.sql.exec(q, ...(p as SqlStorageValue[])); }
+
+  override async fetch(req: Request): Promise<Response> {
+    try {
+      return await this.route(req);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error('Unerwarteter Fehler', e instanceof Error ? e.message : 'unbekannt');
+      return json({ error: 'Das hat nicht geklappt. Bitte noch einmal versuchen.' }, 500);
+    }
+  }
+
+  // ---------- Routing ----------
+  private async route(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname.slice(5).split('/').filter(Boolean);
+    const m = req.method;
+    let body: any = {};
+    if (m !== 'GET') {
+      // Ein JSON-Inhaltstyp erzwingt bei fremden Seiten eine CORS-Vorabfrage.
+      if (!req.headers.get('Content-Type')?.startsWith('application/json')) throw new HttpError(415, 'JSON erwartet.');
+      const raw = await req.text();
+      if (raw.length > MAX_BODY) throw new HttpError(413, 'Zu viele Daten auf einmal.');
+      try { body = raw ? JSON.parse(raw) : {}; } catch { bad('Ungültige Anfrage.'); }
+      if (!body || typeof body !== 'object') bad('Ungültige Anfrage.');
+    }
+    const [a, id, sub, subId] = path;
+    const configured = !!this.one("SELECT 1 FROM meta WHERE key = 'password'");
+
+    if (a === 'state' && m === 'GET') return json({ configured, authed: await this.authed(req) });
+    if (a === 'setup' && m === 'POST') {
+      if (configured) throw new HttpError(409, 'Die App ist bereits eingerichtet.');
+      return this.setPassword(url, body.password);
+    }
+    if (a === 'login' && m === 'POST') return this.login(req, url, body.password);
+    if (a === 'pair' && m === 'POST') return this.finishPairing(body);
+    if (!(await this.authed(req))) throw new HttpError(401, 'Bitte anmelden.');
+
+    if (a === 'logout' && m === 'POST') {
+      this.run('DELETE FROM logins WHERE token = ?', await sha(this.cookie(req)));
+      return json({ ok: true }, 200, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax` });
+    }
+    if (a === 'password' && m === 'PUT') {
+      if (!(await this.checkPassword(String(body.old ?? '')))) throw new HttpError(403, 'Das bisherige Passwort stimmt nicht.');
+      return this.setPassword(url, body.password);
+    }
+    if (a === 'export' && m === 'GET') return this.exportAll();
+    if (a !== 'profiles') throw new HttpError(404, 'Nicht gefunden.');
+
+    if (!id) {
+      if (m === 'GET') return json(this.summaries());
+      if (m === 'POST') return json(this.createProfile(body), 201);
+      throw new HttpError(405, 'Nicht erlaubt.');
+    }
+    const p = this.profile(id);
+    if (!sub) {
+      if (m === 'GET') return json(this.data(p));
+      if (m === 'PUT') { this.updateProfile(p, body); return json(this.data(this.profile(id))); }
+      if (m === 'DELETE') { this.deleteProfile(p.id); return json({ ok: true }); }
+    }
+    if (sub === 'races') {
+      if (m === 'POST') this.saveRace(p, crypto.randomUUID(), body);
+      else if (m === 'PUT' && subId && this.one('SELECT 1 FROM races WHERE id = ? AND profile_id = ?', subId, id)) this.saveRace(p, subId, body);
+      else if (m === 'DELETE' && subId) {
+        this.run('DELETE FROM races WHERE id = ? AND profile_id = ?', subId, id);
+        this.run("DELETE FROM sessions WHERE profile_id = ? AND key = ? AND status = 'planned'", id, `race:${subId}`);
+      } else throw new HttpError(404, 'Nicht gefunden.');
+      this.replan(p);
+      return json(this.data(p));
+    }
+    if (sub === 'weights') {
+      if (m === 'PUT') {
+        const d = date(body.date);
+        if (d > this.today()) bad('Das Datum liegt in der Zukunft.');
+        this.run("INSERT INTO weights VALUES (?, ?, ?, 'manuell') ON CONFLICT (profile_id, date) DO UPDATE SET kg = excluded.kg, source = 'manuell'", id, d, number(body.kg, 20, 350, 'Das Gewicht'));
+      } else if (m === 'DELETE' && subId) this.run('DELETE FROM weights WHERE profile_id = ? AND date = ?', id, subId);
+      else throw new HttpError(404, 'Nicht gefunden.');
+      return json(this.data(p));
+    }
+    if (sub === 'sessions' && subId && m === 'PATCH') { this.patchSession(p, subId, body); return json(this.data(p)); }
+    if (sub === 'plan' && m === 'POST') { this.restartPlan(p); return json(this.data(this.profile(id))); }
+    if (sub === 'blocks') {
+      if (m === 'POST') this.addBlocks(p, body);
+      else if (m === 'DELETE' && subId) this.run("DELETE FROM blocks WHERE id = ? AND profile_id = ? AND source = 'manuell'", subId, id);
+      else throw new HttpError(404, 'Nicht gefunden.');
+      this.replan(p);
+      return json(this.data(p));
+    }
+    if (sub === 'calendar') {
+      if (m === 'GET') return this.calendarFeed(p);
+      if (m === 'PUT') { this.saveCalendar(p, body); return json(this.data(p)); }
+    }
+    if (sub === 'activities' && m === 'POST') {
+      const added = this.importActivities(p, body.activities);
+      return json({ added, data: this.data(p) });
+    }
+    if (sub === 'garmin') {
+      if (subId === 'pair' && m === 'POST') return json(await this.startPairing(p));
+      if (subId === 'sync' && m === 'POST') { await this.sync(p.id); return json(this.data(p)); }
+      if (!subId && m === 'DELETE') { this.run('DELETE FROM connections WHERE profile_id = ?', id); return json(this.data(p)); }
+    }
+    throw new HttpError(404, 'Nicht gefunden.');
+  }
+
+  // ---------- Anmeldung ----------
+  private cookie(req: Request) { return new RegExp(`(?:^|;\\s*)${COOKIE}=([a-f0-9]{64})`).exec(req.headers.get('Cookie') ?? '')?.[1] ?? ''; }
+  private async authed(req: Request) {
+    const t = this.cookie(req);
+    return !!t && !!this.one('SELECT 1 FROM logins WHERE token = ? AND expires > ?', await sha(t), Date.now());
+  }
+  private async issue(url: URL) {
+    const token = random(32);
+    this.run('DELETE FROM logins WHERE expires < ?', Date.now());
+    this.run('INSERT INTO logins VALUES (?, ?)', await sha(token), Date.now() + YEAR * 1000);
+    const secure = url.protocol === 'https:' ? '; Secure' : '';
+    return json({ ok: true }, 200, { 'Set-Cookie': `${COOKIE}=${token}; Path=/; Max-Age=${YEAR}; HttpOnly; SameSite=Lax${secure}` });
+  }
+  private async setPassword(url: URL, pw: unknown) {
+    if (typeof pw !== 'string' || pw.length < 10 || pw.length > 200) return bad('Das Passwort braucht mindestens 10 Zeichen.');
+    const salt = random(16);
+    const value = `${salt}:${await derive(pw, salt)}`;
+    // Ein neues Passwort meldet alle anderen Geräte ab.
+    this.run('DELETE FROM logins');
+    this.run("INSERT INTO meta VALUES ('password', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", value);
+    return this.issue(url);
+  }
+  private async checkPassword(pw: string) {
+    const row = this.one<{ value: string }>("SELECT value FROM meta WHERE key = 'password'");
+    if (!row || pw.length > 200) return false;
+    const [salt, hash] = row.value.split(':');
+    return same(hash, await derive(pw, salt));
+  }
+  private async login(req: Request, url: URL, pw: unknown) {
+    const ip = req.headers.get('CF-Connecting-IP') ?? 'lokal';
+    const now = Date.now();
+    this.run('DELETE FROM attempts WHERE at < ?', now - 15 * 60_000);
+    const n = this.one<{ n: number }>('SELECT count(*) AS n FROM attempts WHERE ip = ?', ip)!.n;
+    if (n >= 8) throw new HttpError(429, 'Zu viele Versuche. Bitte in 15 Minuten noch einmal probieren.');
+    // Vor der Prüfung zählen, damit parallele Anfragen das Limit nicht umgehen.
+    this.run('INSERT INTO attempts VALUES (?, ?)', ip, now);
+    if (!(await this.checkPassword(String(pw ?? '')))) throw new HttpError(403, 'Das Passwort stimmt nicht.');
+    this.run('DELETE FROM attempts WHERE ip = ?', ip);
+    return this.issue(url);
+  }
+
+  // ---------- Profile ----------
+  private today() { return todayIn(); }
+  private profile(id: string): Profile {
+    const p = this.one<Profile & { created?: number; calendar_synced?: string | null }>('SELECT * FROM profiles WHERE id = ?', id);
+    if (!p) throw new HttpError(404, 'Dieses Profil gibt es nicht mehr.');
+    delete p.created; delete p.calendar_synced;
+    return p;
+  }
+  private readProfile(b: any) {
+    const year = +this.today().slice(0, 4);
+    let cal = optText(b.calendar_url, 1000);
+    if (cal) {
+      cal = cal.replace(/^webcal:\/\//i, 'https://');
+      let ok = false;
+      try { ok = new URL(cal).protocol === 'https:'; } catch { /* unten gemeldet */ }
+      if (!ok) bad('Der Kalender-Link muss mit https:// oder webcal:// beginnen.');
+    }
+    return {
+      name: text(b.name, 40, 'einen Namen'),
+      birth_year: optNumber(b.birth_year, 1920, year - 5, 'Das Geburtsjahr'),
+      height_cm: optNumber(b.height_cm, 80, 230, 'Die Größe'),
+      target_weight: optNumber(b.target_weight, 20, 350, 'Das Zielgewicht'),
+      level: oneOf(b.level, ['einstieg', 'fortgeschritten', 'erfahren'] as const, 'Das Niveau'),
+      hours_max: number(b.hours_max, 3, 25, 'Die Wochenstunden'),
+      hr_max: optNumber(b.hr_max, 100, 230, 'Der Maximalpuls'),
+      ftp: optNumber(b.ftp, 50, 600, 'Die FTP'),
+      calendar_url: cal,
+    };
+  }
+  private createProfile(b: any): ProfileData {
+    if (this.one<{ n: number }>('SELECT count(*) AS n FROM profiles')!.n >= 8) bad('Mehr als acht Profile sind nicht möglich.');
+    const v = this.readProfile(b); const id = crypto.randomUUID();
+    this.run('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)', id, v.name, v.birth_year, v.height_cm, v.target_weight, v.level,
+      v.hours_max, suggestBase(null, v.hours_max), monday(this.today()), v.hr_max, v.ftp, v.calendar_url, Date.now());
+    const kg = optNumber(b.weight, 20, 350, 'Das Gewicht');
+    if (kg) this.run("INSERT INTO weights VALUES (?, ?, ?, 'manuell')", id, this.today(), kg);
+    const p = this.profile(id);
+    this.replan(p);
+    return this.data(p);
+  }
+  private updateProfile(p: Profile, b: any) {
+    const v = this.readProfile(b);
+    const base = v.hours_max === p.hours_max ? p.hours_base : suggestBase(this.recentHours(p.id), v.hours_max);
+    this.run('UPDATE profiles SET name=?, birth_year=?, height_cm=?, target_weight=?, level=?, hours_max=?, hours_base=?, hr_max=?, ftp=?, calendar_url=? WHERE id=?',
+      v.name, v.birth_year, v.height_cm, v.target_weight, v.level, v.hours_max, base, v.hr_max, v.ftp, v.calendar_url, p.id);
+    if (v.calendar_url !== p.calendar_url) {
+      this.run("DELETE FROM blocks WHERE profile_id = ? AND source = 'kalender'", p.id);
+      this.run('UPDATE profiles SET calendar_synced = NULL WHERE id = ?', p.id);
+    }
+    this.replan(this.profile(p.id));
+  }
+  private deleteProfile(id: string) {
+    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
+    this.run('DELETE FROM profiles WHERE id = ?', id);
+  }
+
+  private sessions(where: string, ...p: unknown[]): Session[] {
+    return this.all<any>(`SELECT * FROM sessions WHERE ${where} ORDER BY date, minutes DESC`, ...p).map((s) => ({ ...s, steps: JSON.parse(s.steps) }));
+  }
+  private races(id: string) { return this.all<Race>('SELECT * FROM races WHERE profile_id = ? ORDER BY date', id); }
+
+  private data(p: Profile): ProfileData {
+    const today = this.today(); const races = this.races(p.id);
+    return {
+      profile: p, races, weeks: buildWeeks(p, races, today),
+      sessions: this.sessions('profile_id = ? AND date >= ?', p.id, addDays(today, -120)),
+      activities: this.all<Activity>('SELECT * FROM activities WHERE profile_id = ? AND date >= ? ORDER BY start DESC', p.id, addDays(today, -400)),
+      weights: this.all<Weight>('SELECT date, kg, source FROM weights WHERE profile_id = ? ORDER BY date', p.id),
+      blocks: this.all<Block>('SELECT id, date, label, source FROM blocks WHERE profile_id = ? AND date >= ? ORDER BY date', p.id, monday(today)),
+      connection: this.one<Connection>('SELECT provider, status, last_sync, message FROM connections WHERE profile_id = ?', p.id),
+      calendar_synced: this.one<{ calendar_synced: string | null }>('SELECT calendar_synced FROM profiles WHERE id = ?', p.id)!.calendar_synced,
+    };
+  }
+  private summaries(): ProfileSummary[] {
+    const today = this.today(); const mo = monday(today); const so = addDays(mo, 6);
+    return this.all<{ id: string }>('SELECT id FROM profiles ORDER BY created').map(({ id }) => ({
+      profile: this.profile(id),
+      week_seconds: this.one<{ s: number | null }>('SELECT sum(seconds) AS s FROM activities WHERE profile_id = ? AND date BETWEEN ? AND ?', id, mo, so)!.s ?? 0,
+      week_planned_minutes: this.one<{ s: number | null }>("SELECT sum(minutes) AS s FROM sessions WHERE profile_id = ? AND date BETWEEN ? AND ? AND slot != 'race'", id, mo, so)!.s ?? 0,
+      last_activity: this.one<Activity>('SELECT * FROM activities WHERE profile_id = ? ORDER BY start DESC LIMIT 1', id),
+      next_race: this.one<Race>('SELECT * FROM races WHERE profile_id = ? AND date >= ? ORDER BY date LIMIT 1', id, today),
+      weight: this.one<Weight>('SELECT date, kg, source FROM weights WHERE profile_id = ? ORDER BY date DESC LIMIT 1', id),
+      today: this.sessions('profile_id = ? AND date = ?', id, today),
+    }));
+  }
+
+  // ---------- Plan ----------
+  private saveRace(p: Profile, id: string, b: any) {
+    const types = Object.keys(RACE_SPEC) as Race['type'][];
+    const d = date(b.date);
+    if (d < addDays(this.today(), -400) || d > addDays(this.today(), 800)) bad('Das Datum liegt zu weit weg.');
+    this.run('INSERT INTO races VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET name=excluded.name, date=excluded.date, type=excluded.type, priority=excluded.priority, location=excluded.location, goal=excluded.goal',
+      id, p.id, text(b.name, 80, 'einen Namen für den Wettkampf'), d, oneOf(b.type, types, 'Die Distanz'), oneOf(b.priority, ['A', 'B', 'C'] as const, 'Die Priorität'), optText(b.location, 80), optText(b.goal, 80));
+  }
+
+  /**
+   * Plant ab heute neu. Erledigtes, Ausgelassenes, von Hand Verschobenes und
+   * alles Vergangene bleibt unangetastet.
+   */
+  private replan(p: Profile) {
+    const today = this.today();
+    const blocked = new Set(this.all<{ date: string }>('SELECT DISTINCT date FROM blocks WHERE profile_id = ? AND date >= ?', p.id, today).map((b) => b.date));
+    const plan = buildSessions(p, this.races(p.id), blocked, today);
+    this.ctx.storage.transactionSync(() => {
+      this.run("DELETE FROM sessions WHERE profile_id = ? AND date >= ? AND status = 'planned' AND moved = 0", p.id, today);
+      for (const s of plan) {
+        if (s.date < today) continue;
+        this.run('INSERT OR IGNORE INTO sessions (id, profile_id, key, date, slot, sport, title, minutes, intensity, steps) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          crypto.randomUUID(), p.id, s.key, s.date, s.slot, s.sport, s.title, s.minutes, s.intensity, JSON.stringify(s.steps));
+      }
+    });
+  }
+  private recentHours(id: string): number | null {
+    const mo = monday(this.today());
+    const s = this.one<{ s: number | null }>("SELECT sum(seconds) AS s FROM activities WHERE profile_id = ? AND sport != 'other' AND date >= ? AND date < ?", id, addDays(mo, -28), mo)!.s;
+    return s ? s / 3600 / 4 : null;
+  }
+  private restartPlan(p: Profile) {
+    const today = this.today();
+    this.run('UPDATE profiles SET cycle_start = ?, hours_base = ? WHERE id = ?', monday(today), suggestBase(this.recentHours(p.id), p.hours_max), p.id);
+    this.run("DELETE FROM sessions WHERE profile_id = ? AND date >= ? AND status = 'planned'", p.id, today);
+    this.replan(this.profile(p.id));
+  }
+  private patchSession(p: Profile, sid: string, b: any) {
+    const s = this.sessions('id = ? AND profile_id = ?', sid, p.id)[0];
+    if (!s) throw new HttpError(404, 'Diese Einheit gibt es nicht mehr.');
+    if (b.status !== undefined) {
+      const st = oneOf(b.status, ['planned', 'done', 'skipped'] as const, 'Der Status');
+      this.run('UPDATE sessions SET status = ?, activity_id = CASE WHEN ? = \'done\' THEN activity_id ELSE NULL END WHERE id = ?', st, st, sid);
+    }
+    if (b.date !== undefined) {
+      const d = date(b.date);
+      if (Math.abs(diffDays(s.date, d)) > 14) bad('Verschieben geht um höchstens 14 Tage.');
+      this.run('UPDATE sessions SET date = ?, moved = 1 WHERE id = ?', d, sid);
+      // Die aktive Erholung bleibt am Tag nach dem langen Lauf.
+      if (s.slot === 'longrun') {
+        this.run("UPDATE sessions SET date = ?, moved = 1 WHERE profile_id = ? AND slot = 'recovery' AND date = ? AND status = 'planned'", addDays(d, 1), p.id, addDays(s.date, 1));
+      }
+    }
+  }
+  private addBlocks(p: Profile, b: any) {
+    const from = date(b.from); const to = date(b.to ?? b.from); const n = diffDays(from, to);
+    if (n < 0 || n > 60) bad('Der Zeitraum muss zwischen einem und 61 Tagen liegen.');
+    const label = optText(b.label, 80) ?? 'Keine Zeit';
+    for (let i = 0; i <= n; i++) this.run("INSERT INTO blocks VALUES (?, ?, ?, ?, 'manuell')", crypto.randomUUID(), p.id, addDays(from, i), label);
+  }
+
+  // ---------- Kalender ----------
+  private async calendarFeed(p: Profile): Promise<Response> {
+    if (!p.calendar_url) return bad('Es ist kein Kalender verbunden.');
+    const r = await fetch(p.calendar_url, { headers: { Accept: 'text/calendar' } }).catch(() => null);
+    if (!r?.ok || !r.body) throw new HttpError(502, `Der Kalender ist nicht erreichbar${r ? ` (${r.status})` : ''}. Bitte den Link prüfen.`);
+    return new Response(r.body, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' } });
+  }
+  private saveCalendar(p: Profile, b: any) {
+    if (!Array.isArray(b.days) || b.days.length > 400) bad('Ungültige Kalenderdaten.');
+    const days = b.days.map((d: any) => ({ date: date(d?.date), label: optText(d?.label, 80) ?? 'Termin' }));
+    this.run("DELETE FROM blocks WHERE profile_id = ? AND source = 'kalender'", p.id);
+    for (const d of days) this.run("INSERT INTO blocks VALUES (?, ?, ?, ?, 'kalender')", crypto.randomUUID(), p.id, d.date, d.label);
+    this.run('UPDATE profiles SET calendar_synced = ? WHERE id = ?', new Date().toISOString(), p.id);
+    this.replan(p);
+  }
+
+  // ---------- Trainings ----------
+  private saveActivities(pid: string, list: ActivityInput[]): number {
+    let added = 0;
+    for (const a of list) {
+      const known = this.one('SELECT 1 FROM activities WHERE profile_id = ? AND id = ?', pid, a.id);
+      if (!known) {
+        // Dieselbe Fahrt kann über Garmin und als Datei ankommen.
+        const near = this.all<{ start: string; seconds: number }>('SELECT start, seconds FROM activities WHERE profile_id = ? AND date = ? AND sport = ?', pid, a.date, a.sport);
+        if (near.some((n) => Math.abs(Date.parse(n.start + 'Z') - Date.parse(a.start + 'Z')) < 300_000 && Math.abs(n.seconds - a.seconds) < Math.max(120, a.seconds * 0.15))) continue;
+        added++;
+      }
+      this.run('INSERT OR REPLACE INTO activities VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', pid, a.id, a.source, a.date, a.start, a.sport, a.type, a.name,
+        a.seconds, a.meters, a.hr_avg, a.hr_max, a.power_avg, a.power_norm, a.elevation, a.calories);
+      if (!known) this.match(pid, a);
+    }
+    return added;
+  }
+  /** Hakt die passende geplante Einheit desselben Tages ab. */
+  private match(pid: string, a: ActivityInput) {
+    const c = this.all<{ id: string }>(
+      `SELECT id FROM sessions WHERE profile_id = ? AND date = ? AND status = 'planned' AND (sport = ? OR slot = 'recovery')
+       ORDER BY slot = 'recovery', abs(minutes * 60 - ?) LIMIT 1`, pid, a.date, a.sport, a.seconds)[0];
+    if (c) this.run("UPDATE sessions SET status = 'done', activity_id = ? WHERE id = ?", a.id, c.id);
+  }
+  private importActivities(p: Profile, list: unknown): number {
+    if (!Array.isArray(list) || list.length > 3000) return bad('Bitte höchstens 3000 Trainings auf einmal importieren.');
+    const sports = ['swim', 'bike', 'run', 'strength', 'other'] as const;
+    const clean = list.map((a: any): ActivityInput => {
+      const start = String(a?.start ?? '');
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(start)) bad('Eine Datei enthält kein gültiges Datum.');
+      const n = (v: unknown, max: number) => (typeof v === 'number' && v > 0 && v <= max ? Math.round(v) : null);
+      const source = oneOf(a.source, ['zwift', 'datei', 'garmin'] as const, 'Die Quelle');
+      return {
+        id: `f${date(start.slice(0, 10))}-${start.slice(11)}-${oneOf(a.sport, sports, 'Die Sportart')}`, source, date: start.slice(0, 10), start, sport: a.sport,
+        type: optText(a.type, 60) ?? 'datei', name: optText(a.name, 120) ?? 'Training', seconds: Math.round(number(a.seconds, 1, 7 * 86400, 'Die Dauer')),
+        meters: n(a.meters, 2e6), hr_avg: n(a.hr_avg, 250), hr_max: n(a.hr_max, 250), power_avg: n(a.power_avg, 2500), power_norm: n(a.power_norm, 2500),
+        elevation: n(a.elevation, 20000), calories: n(a.calories, 50000),
+      };
+    });
+    const first = !this.one('SELECT 1 FROM activities WHERE profile_id = ?', p.id);
+    const added = this.saveActivities(p.id, clean);
+    if (first && added) this.rebase(p.id);
+    return added;
+  }
+  /** Sobald echte Trainings da sind, richtet sich der Startumfang danach. */
+  private rebase(pid: string) {
+    const p = this.profile(pid); const avg = this.recentHours(pid);
+    if (avg) this.run('UPDATE profiles SET hours_base = ? WHERE id = ?', suggestBase(avg, p.hours_max), pid);
+    this.replan(this.profile(pid));
+  }
+
+  // ---------- Garmin ----------
+  private async startPairing(p: Profile) {
+    const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const code = [...crypto.getRandomValues(new Uint8Array(12))].map((x) => abc[x % 32]).join('').replace(/(.{4})(?=.)/g, '$1-');
+    this.run('DELETE FROM pairings WHERE profile_id = ? OR expires < ?', p.id, Date.now());
+    this.run('INSERT INTO pairings VALUES (?, ?, ?)', await sha(code), p.id, Date.now() + 3600_000);
+    return { code };
+  }
+  private async finishPairing(b: any) {
+    const h = await sha(String(b.code ?? '').trim().toUpperCase());
+    const row = this.one<{ profile_id: string }>('SELECT profile_id FROM pairings WHERE code = ? AND expires > ?', h, Date.now());
+    if (!row) throw new HttpError(403, 'Der Code ist abgelaufen oder falsch. Bitte in der App einen neuen erzeugen.');
+    if (b.check === true) return json({ ok: true, name: this.profile(row.profile_id).name });
+    if (!isTokens(b.tokens)) return bad('Die Garmin-Anmeldung fehlt.');
+    const pid = row.profile_id; const t = b.tokens;
+    this.run('DELETE FROM pairings WHERE code = ?', h);
+    this.run("INSERT OR REPLACE INTO connections VALUES (?, 'garmin', ?, 'ok', ?, NULL)", pid,
+      JSON.stringify({ di_token: t.di_token, di_refresh_token: t.di_refresh_token, di_client_id: t.di_client_id }), new Date().toISOString());
+    const first = !this.one('SELECT 1 FROM activities WHERE profile_id = ?', pid);
+    const added = this.ingest(pid, Array.isArray(b.activities) ? b.activities.slice(0, 3000) : [], Array.isArray(b.weights) ? b.weights.slice(0, 2000) : []);
+    if (first) this.rebase(pid);
+    return json({ ok: true, added });
+  }
+  private ingest(pid: string, acts: unknown[], weights: unknown[]) {
+    for (const w of weights.map(normalizeWeight)) {
+      if (w) this.run("INSERT INTO weights VALUES (?, ?, ?, 'garmin') ON CONFLICT (profile_id, date) DO UPDATE SET kg = excluded.kg WHERE source = 'garmin'", pid, w.date, w.kg);
+    }
+    return this.saveActivities(pid, acts.map(normalizeActivity).filter((a) => a !== null));
+  }
+  private sync(pid: string): Promise<void> {
+    const running = this.syncing.get(pid);
+    if (running) return running;
+    const job = this.doSync(pid).finally(() => this.syncing.delete(pid));
+    this.syncing.set(pid, job);
+    return job;
+  }
+  private async doSync(pid: string) {
+    const c = this.one<{ tokens: string; last_sync: string | null }>('SELECT tokens, last_sync FROM connections WHERE profile_id = ?', pid);
+    if (!c) return bad('Garmin ist noch nicht verbunden.');
+    const today = this.today();
+    const from = addDays(c.last_sync?.slice(0, 10) ?? addDays(today, -30), -3);
+    try {
+      const save = (t: GarminTokens) => this.run('UPDATE connections SET tokens = ? WHERE profile_id = ?', JSON.stringify(t), pid);
+      const got = await pull(JSON.parse(c.tokens), from, today, save);
+      // Zwischenzeitlich getrennt? Dann nichts mehr speichern.
+      if (!this.one('SELECT 1 FROM connections WHERE profile_id = ?', pid)) return;
+      this.ingest(pid, got.activities, got.weights);
+      this.run("UPDATE connections SET status = 'ok', message = NULL, last_sync = ? WHERE profile_id = ?", new Date().toISOString(), pid);
+    } catch (e) {
+      const msg = e instanceof GarminError ? e.message : 'Garmin ist gerade nicht erreichbar. Der nächste Versuch läuft automatisch.';
+      this.run("UPDATE connections SET status = 'error', message = ? WHERE profile_id = ?", msg, pid);
+    }
+  }
+  async nightly() {
+    for (const { id } of this.all<{ id: string }>('SELECT id FROM profiles')) {
+      if (this.one('SELECT 1 FROM connections WHERE profile_id = ?', id)) await this.sync(id);
+      this.replan(this.profile(id));
+    }
+  }
+
+  // ---------- Sicherung ----------
+  private exportAll() {
+    const out: Record<string, unknown> = { exported: new Date().toISOString() };
+    // Ohne Passwort, Anmeldungen und Garmin-Zugang
+    for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks']) out[t] = this.all(`SELECT * FROM ${t}`);
+    return json(out, 200, { 'Content-Disposition': `attachment; filename="athleten-os-${this.today()}.json"` });
+  }
+}
