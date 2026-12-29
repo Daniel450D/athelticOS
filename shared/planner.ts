@@ -176,7 +176,7 @@ export function buildSessions(
 
     // Die aktive Erholung folgt dem langen Lauf, auch über die Wochengrenze.
     const placeRecovery = (d: string) => {
-      if (blocked.has(d) || raceDays.has(d) || used.get(d)?.includes('recovery') || fixedKeys.has(`${d}:recovery`)) return;
+      if (blocked.has(d) || raceDays.has(d) || [...standing, ...out].some((s) => s.date === d && s.slot === 'recovery') || fixedKeys.has(`${d}:recovery`)) return;
       add(d, 'recovery', 'bike', 'Aktive Erholung', 30, 1);
     };
     if (recoveryDate && recoveryDate >= week.start && recoveryDate <= days[6]) placeRecovery(recoveryDate);
