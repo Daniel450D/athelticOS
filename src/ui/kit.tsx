@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { FEELS } from '../../shared/adapt.ts';
+import { roster, workDay } from '../../shared/shifts.ts';
 import type { ProfileData, Session, Sport } from '../../shared/types.ts';
 import { SPORT_NAME } from '../../shared/types.ts';
 import { fmtDuration } from '../../shared/metrics.ts';
@@ -90,4 +91,13 @@ export function FeelPick({ s }: { s: Session }) {
   const { send } = useData(); const [busy, setBusy] = useState(false);
   return <div className="seg" role="group" aria-label={`Wie war ${s.title}?`}>{FEELS.map(([v, l]) => <button type="button" key={v} disabled={busy} aria-pressed={s.feel === v}
     onClick={async () => { setBusy(true); await send('PATCH', `/sessions/${s.id}`, { feel: v }, v === 4 ? 'Danke. Die nächsten Tage werden leichter.' : 'Danke, ist notiert.'); setBusy(false); }}>{l}</button>)}</div>;
+}
+
+/** Dienst an diesem Tag und die passende Zeit fürs Training. */
+export function Duty({ date }: { date: string }) {
+  const { data } = useData(); const s = data.shifts.find((x) => x.date === date);
+  const train = data.sessions.some((x) => x.date === date && x.status === 'planned' && x.slot !== 'routine' && x.slot !== 'race');
+  const hint = train ? workDay(roster(data.shifts), date).hint : '';
+  if (!s?.start && !hint) return null;
+  return <p className="soft small">{s?.start && <><b>Dienst</b> {s.start} bis {s.end} Uhr. </>}{hint && `${hint}.`}</p>;
 }

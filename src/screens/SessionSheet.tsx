@@ -3,6 +3,7 @@ import { addDays, diffDays, fmtDay, fmtLong, WD_LONG, WD_SHORT, weekday } from '
 import { fuelFor } from '../../shared/fuel.ts';
 import { fmtDuration } from '../../shared/metrics.ts';
 import { dayAllows, ruleText, type Session } from '../../shared/types.ts';
+import { roster, suits, workDay } from '../../shared/shifts.ts';
 import { clash, rebalance, type Move } from '../../shared/rebalance.ts';
 import { FuelView } from '../ui/Fuel.tsx';
 import { FeelPick, Sheet, useData } from '../ui/kit.tsx';
@@ -27,7 +28,7 @@ export function SessionSheet({ session, onClose }: { session: Session | null; on
         ? <Rearrange s={s} onBack={() => setMove(false)} onDone={onClose} />
         : <div className="stack">
           {s.status === 'planned' && <button className="btn main fill" disabled={busy} onClick={() => act({ status: 'done' }, 'Erledigt. Gut gemacht.', true)}>Erledigt</button>}
-          {s.status === 'planned' ? <div className="pair"><button className="btn" disabled={busy} onClick={() => setMove(true)}>Umlegen</button><button className="btn" disabled={busy} onClick={() => act({ status: 'skipped' }, 'Einheit ausgelassen.')}>Auslassen</button></div>
+          {s.status === 'planned' ? <div className={s.slot === 'routine' ? 'stack' : 'pair'}>{s.slot !== 'routine' && <button className="btn" disabled={busy} onClick={() => setMove(true)}>Umlegen</button>}<button className="btn" disabled={busy} onClick={() => act({ status: 'skipped' }, 'Einheit ausgelassen.')}>Auslassen</button></div>
             : <button className="btn fill" disabled={busy} onClick={() => act({ status: 'planned' }, 'Wieder eingeplant.')}>Wieder einplanen</button>}
         </div>)}
     </Sheet>
@@ -41,10 +42,11 @@ function Rearrange({ s, onBack, onDone }: { s: Session; onBack: () => void; onDo
   useEffect(() => { top.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, []);
   useEffect(() => { if (day) result.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [day]);
   const rules = data.profile.day_rules;
+  const duty = useMemo(() => roster(data.shifts), [data.shifts]); const fits = (x: Session, d: string) => suits(workDay(duty, d), x);
   const options = useMemo(() => {
     const blocked = new Set(data.blocks.map((b) => b.date)); const from = addDays(s.date, -3) > today ? addDays(s.date, -3) : today;
     return Array.from({ length: 8 }, (_, i) => addDays(from, i)).filter((d) => d !== s.date && !data.races.some((r) => r.date === d))
-      .map((d) => ({ d, busy: blocked.has(d) || !dayAllows(rules, weekday(d), s.sport), plan: rebalance(data.sessions, s, d, { blocked, races: data.races, today, rules }) }));
+      .map((d) => ({ d, busy: blocked.has(d) || !dayAllows(rules, weekday(d), s.sport) || !fits(s, d), plan: rebalance(data.sessions, s, d, { blocked, races: data.races, today, rules, fits }) }));
   }, [data, s, today]);
   const weight = (o: (typeof options)[number]) => (o.busy ? 1000 : 0) + o.plan.cost + Math.abs(diffDays(s.date, o.d));
   const best = [...options].sort((a, b) => weight(a) - weight(b))[0];
@@ -68,7 +70,7 @@ function Rearrange({ s, onBack, onDone }: { s: Session; onBack: () => void; onDo
           <li><b>{s.title}</b><div className="soft num">{short(s.date)} → {short(pick.d)}{self?.soft ? ', als lockere Einheit' : ''}</div></li>
           {others.map((m) => { const x = of(m.id); return <li key={m.id}><b>{x.title}</b><div className="soft num">{x.date !== m.date ? `${short(x.date)} → ${short(m.date)}` : `Bleibt am ${short(x.date)}`}{m.soft ? ', wird zur lockeren Einheit' : ''}</div></li>; })}
         </ul>
-        {pick.busy && <p className="soft">{data.blocks.some((b) => b.date === pick.d) ? `An diesem Tag steht schon „${data.blocks.find((b) => b.date === pick.d)!.label}“ im Kalender.` : `Der ${WD_LONG[weekday(pick.d)]} ist ein fester Tag: ${ruleText(rules[weekday(pick.d)])}.`}</p>}
+        {pick.busy && <p className="soft">{data.blocks.some((b) => b.date === pick.d) ? `An diesem Tag steht schon „${data.blocks.find((b) => b.date === pick.d)!.label}“ im Kalender.` : `${!dayAllows(rules, weekday(pick.d), s.sport) ? `Der ${WD_LONG[weekday(pick.d)]} ist ein fester Tag: ${ruleText(rules[weekday(pick.d)])}.` : 'Neben der Arbeit ist diese Einheit an dem Tag zu lang oder zu hart.'}`}</p>}
         {pick.plan.conflicts.length > 0 ? <p className="err">Hier folgen trotzdem intensive Einheiten aufeinander: {pick.plan.conflicts.map(([a, b]) => `${a.title} und ${b.title}`).join('; ')}. Ein anderer Tag passt besser.</p>
           : <p className="soft">{optional ? 'So folgen keine zwei intensiven Einheiten aufeinander.' : 'Die Tage davor und danach passen, sonst ändert sich nichts.'}</p>}
         <button className="btn main fill" disabled={busy} onClick={() => apply(pick.plan.moves)}>{busy ? 'Wird umgelegt …' : optional ? 'Umlegen und Plan angleichen' : 'Umlegen'}</button>

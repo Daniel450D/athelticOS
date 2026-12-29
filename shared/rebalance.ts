@@ -23,7 +23,7 @@ export function clash(a: S, b: S): boolean {
   return !(weekendPair && [a, b].every((x) => weekday(x.date) >= 5));
 }
 
-interface Ctx { blocked: Set<string>; races: Race[]; today: string; rules?: DayRule[] }
+interface Ctx { blocked: Set<string>; races: Race[]; today: string; rules?: DayRule[]; fits?: (s: Session, date: string) => boolean }
 type State = Map<string, { date: string; soft: boolean }>;
 
 /** Mitwandernde Einheiten: Koppellauf mit der Ausfahrt, Erholung nach dem langen Lauf. */
@@ -38,7 +38,7 @@ export function rebalance(all: Session[], moving: Session, target: string, ctx: 
   // Eine Woche Umfeld genügt, weil nur Nachbartage zählen.
   const field = all.filter((s) => s.status !== 'skipped' && [moving.date, target].some((x) => Math.abs(diffDays(x, s.date)) <= 9)
     && !(s.status === 'planned' && s.date < ctx.today && s.id !== moving.id));
-  const free = field.filter((s) => s.id !== moving.id && s.status === 'planned' && s.date >= ctx.today && near(s.date) && !['race', 'recovery', 'brick'].includes(s.slot));
+  const free = field.filter((s) => s.id !== moving.id && s.status === 'planned' && s.date >= ctx.today && near(s.date) && !['race', 'recovery', 'brick', 'routine'].includes(s.slot));
   const byId = new Map(field.map((s) => [s.id, s]));
 
   const put = (st: State, s: Session, date: string, soft = false): State => {
@@ -91,7 +91,7 @@ export function rebalance(all: Session[], moving: Session, target: string, ctx: 
       if (st.has(s.id)) continue;
       for (let i = 0; i < 7; i++) {
         const d = addDays(monday(s.date), i);
-        if (d === s.date || d < ctx.today || ctx.blocked.has(d) || !dayAllows(ctx.rules, i, s.sport) || ctx.races.some((r) => r.date === d)) continue;
+        if (d === s.date || d < ctx.today || ctx.blocked.has(d) || !dayAllows(ctx.rules, i, s.sport) || (ctx.fits && !ctx.fits(s, d)) || ctx.races.some((r) => r.date === d)) continue;
         out.push(put(st, s, d));
       }
     }

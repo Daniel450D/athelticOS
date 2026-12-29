@@ -1,24 +1,26 @@
 import { useState } from 'react';
-import { addDays, fmtLong, monday, todayIn, WD_LONG, WD_SHORT } from '../../shared/dates.ts';
-import { ruleText, type ActivityInput, type DayRule, type ProfileData } from '../../shared/types.ts';
+import { addDays, fmtDay, fmtLong, monday, todayIn, WD_LONG, WD_SHORT } from '../../shared/dates.ts';
+import { ruleText, type ActivityInput, type DayRule, type ProfileData, type Routine } from '../../shared/types.ts';
 import { api, call } from '../lib/api.ts';
 import { busyDays } from '../lib/calendar.ts';
 import { readFile } from '../lib/importers.ts';
 import { Field, Sheet, useData } from '../ui/kit.tsx';
 import { PhotoEditor } from '../ui/Photo.tsx';
+import { Roster } from './Roster.tsx';
 import { ProfileForm } from './ProfileForm.tsx';
 
 const stamp = (iso: string) => new Date(iso).toLocaleString('de-DE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-type View = 'menu' | 'profile' | 'photo' | 'days' | 'garmin' | 'watch' | 'files' | 'calendar' | 'family';
+type View = 'menu' | 'profile' | 'photo' | 'days' | 'shifts' | 'garmin' | 'watch' | 'files' | 'calendar' | 'family';
 
 export function Settings({ open, onClose, onLogout }: { open: boolean; onClose: () => void; onLogout: () => void }) {
   const [view, setView] = useState<View>('menu'); const { data, setData, toast } = useData(); const c = data.connection; const w = data.intervals;
   const close = () => { onClose(); setTimeout(() => setView('menu'), 300); };
-  const title: Record<View, string> = { menu: 'Einstellungen', profile: 'Profil', photo: 'Profilfoto', days: 'Feste Tage', garmin: 'Garmin Connect', watch: 'Training auf Uhr und Zwift', files: 'Zwift und Dateien', calendar: 'Kalender', family: 'Familie und Daten' };
+  const title: Record<View, string> = { menu: 'Einstellungen', profile: 'Profil', photo: 'Profilfoto', days: 'Feste Tage und Termine', shifts: 'Dienstplan', garmin: 'Garmin Connect', watch: 'Training auf Uhr und Zwift', files: 'Zwift und Dateien', calendar: 'Kalender', family: 'Familie und Daten' };
   const items: [View, string, string][] = [
     ['profile', 'Profil', `${data.profile.name}, höchstens ${String(data.profile.hours_max).replace('.', ',')} h pro Woche`],
     ['photo', 'Profilfoto', data.profile.photo ? 'Ändern oder entfernen' : 'Noch keins'],
-    ['days', 'Feste Tage', data.profile.day_rules.map((r, i) => r && `${WD_SHORT[i]}: ${ruleText(r)}`).filter(Boolean).join(', ') || 'Keine Vorgaben'],
+    ['shifts', 'Dienstplan', data.shifts.length ? `Eingetragen bis ${fmtDay(data.shifts.at(-1)!.date)}` : 'Foto hochladen, der Plan richtet sich nach deinen Schichten'],
+    ['days', 'Feste Tage und Termine', [...data.profile.day_rules.map((r, i) => r && `${WD_SHORT[i]}: ${ruleText(r)}`), ...data.profile.routines.map((r) => `${WD_SHORT[r.day]}: ${r.label}`)].filter(Boolean).join(', ') || 'Keine Vorgaben'],
     ['garmin', 'Garmin Connect', c ? (c.status === 'error' ? c.message ?? 'Gestört' : `Verbunden, zuletzt ${c.last_sync ? stamp(c.last_sync) : 'nie'}`) : 'Nicht verbunden'],
     ['watch', 'Training auf Uhr und Zwift', w ? (w.status === 'error' ? w.message ?? 'Gestört' : `Verbunden, ${w.sent} ${w.sent === 1 ? 'Einheit' : 'Einheiten'} gesendet`) : 'Nicht verbunden'],
     ['files', 'Zwift und Dateien', 'Fahrten über Garmin oder als Datei'],
@@ -30,6 +32,7 @@ export function Settings({ open, onClose, onLogout }: { open: boolean; onClose: 
     {view === 'profile' && <ProfileView onDone={() => setView('menu')} />}
     {view === 'photo' && <PhotoEditor profile={data.profile} onSaved={async () => { setData(await api.profile(data.profile.id)); toast('Profilfoto aktualisiert.'); setView('menu'); }} />}
     {view === 'days' && <Days onDone={() => setView('menu')} />}
+    {view === 'shifts' && <Roster onDone={() => setView('menu')} />}
     {view === 'garmin' && <Garmin />}{view === 'watch' && <Watch />}{view === 'files' && <Files />}{view === 'calendar' && <Calendar />}{view === 'family' && <Family onLogout={onLogout} onClose={close} />}
   </Sheet>;
 }
@@ -43,11 +46,17 @@ function ProfileView({ onDone }: { onDone: () => void }) {
 
 const RULES: DayRule[] = [null, 'swim', 'bike', 'run', 'strength', 'off'];
 function Days({ onDone }: { onDone: () => void }) {
-  const { data, send } = useData(); const p = data.profile; const [rules, setRules] = useState(p.day_rules); const [busy, setBusy] = useState(false);
-  return <form onSubmit={async (e) => { e.preventDefault(); setBusy(true); const ok = await send('PUT', '', { ...p, day_rules: rules }, 'Gespeichert. Dein Plan ist angepasst.'); setBusy(false); if (ok) onDone(); }}>
+  const { data, send } = useData(); const p = data.profile; const [rules, setRules] = useState(p.day_rules); const [fixed, setFixed] = useState(p.routines); const [busy, setBusy] = useState(false);
+  const edit = (i: number, x: Partial<Routine>) => setFixed(fixed.map((r, n) => (n === i ? { ...r, ...x } : r)));
+  return <form onSubmit={async (e) => { e.preventDefault(); setBusy(true); const ok = await send('PUT', '', { ...p, day_rules: rules, routines: fixed }, 'Gespeichert. Dein Plan ist angepasst.'); setBusy(false); if (ok) onDone(); }}>
     <p className="soft">Gilt nur für {p.name}. Der Plan verteilt die übrigen Einheiten auf die anderen Tage. Selbst umgelegte Einheiten bleiben, wo sie sind.</p>
     {WD_LONG.map((d, i) => <Field key={d} label={d}><select value={rules[i] ?? ''} onChange={(e) => setRules(rules.map((r, n) => (n === i ? ((e.target.value || null) as DayRule) : r)))}>{RULES.map((r) => <option key={r ?? ''} value={r ?? ''}>{ruleText(r)}</option>)}</select></Field>)}
-    <button className="btn main fill" disabled={busy}>{busy ? 'Wird gespeichert …' : 'Feste Tage speichern'}</button></form>;
+    <div className="stack"><h3>Jede Woche fest</h3><p className="soft">Zum Beispiel Yoga oder ein Vereinstraining. Steht jede Woche im Plan und zählt zum Umfang. Fällt der Termin in einen Dienst, entfällt er.</p>
+      {fixed.map((r, i) => <div key={i} className="panel stack"><Field label="Termin"><input required maxLength={40} value={r.label} onChange={(e) => edit(i, { label: e.target.value })} placeholder="Zum Beispiel Yoga" /></Field>
+        <div className="pair"><Field label="Wochentag"><select value={r.day} onChange={(e) => edit(i, { day: +e.target.value })}>{WD_LONG.map((d, n) => <option key={d} value={n}>{d}</option>)}</select></Field><Field label="Beginn"><input type="time" required value={r.time} onChange={(e) => edit(i, { time: e.target.value })} /></Field></div>
+        <div className="pair"><Field label="Dauer"><select value={r.minutes} onChange={(e) => edit(i, { minutes: +e.target.value })}>{[30, 45, 60, 75, 90, 120].map((n) => <option key={n} value={n}>{n} min</option>)}</select></Field><button type="button" className="btn bad" onClick={() => setFixed(fixed.filter((_, n) => n !== i))}>Entfernen</button></div></div>)}
+      {fixed.length < 10 && <button type="button" className="btn" onClick={() => setFixed([...fixed, { day: 0, label: '', time: '19:00', minutes: 60 }])}>Termin hinzufügen</button>}</div>
+    <button className="btn main fill" disabled={busy}>{busy ? 'Wird gespeichert …' : 'Speichern'}</button></form>;
 }
 
 function Garmin() {

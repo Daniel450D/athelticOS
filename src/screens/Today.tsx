@@ -9,7 +9,7 @@ import { FuelView } from '../ui/Fuel.tsx';
 import { ShoppingCard } from './Shopping.tsx';
 import { Big, Card, Count, Headline, Ring } from '../ui/glass.tsx';
 import { I } from '../ui/icons.tsx';
-import { color, FeelPick, SessionRow, useData } from '../ui/kit.tsx';
+import { color, Duty, FeelPick, SessionRow, useData } from '../ui/kit.tsx';
 
 export function Today() {
   const { data, today, go, leave, openSession, openSettings } = useData();
@@ -45,6 +45,7 @@ export function Today() {
           <div className="days" role="group" aria-label="Tage dieser Woche">
             {weekDays.map((d, i) => <button key={d} aria-pressed={d === day} aria-label={fmtLong(d)} onClick={() => setDay(d)} className="num"><span className="d">{WD_SHORT[i]}</span><span className={d === today ? 'today' : ''}>{+d.slice(8)}</span><span className="dots">{of(d).slice(0, 3).map((s) => <i key={s.id} style={{ ...color(s.sport), opacity: s.status === 'planned' ? 1 : 0.4 }} />)}</span></button>)}
           </div>
+          <Duty date={day} />
           {block && <p className="soft">Kein Training eingeplant: {block.label}</p>}
           {list.map((s) => <SessionRow key={s.key} s={s} onOpen={() => openSession(s)} />)}
           {!list.length && !block && <p className="soft">{day < start ? `Dein Plan startet am ${fmtLong(start)}.` : day < today && !data.sessions.some((s) => s.date < today) ? 'Dein Plan hat heute begonnen.' : 'Kein Training geplant. Genieß den freien Tag.'}</p>}

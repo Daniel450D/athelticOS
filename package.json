@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --var JURISDICTION:lokal",
+    "dev": "wrangler dev --local --var JURISDICTION:lokal",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "deploy": "wrangler deploy"

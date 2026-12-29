@@ -10,7 +10,7 @@ export const Face = ({ p, className = '' }: { p: Profile; className?: string }) 
   <span className={`face ${className}`} aria-hidden="true">{p.photo ? <img src={photoUrl(p)} alt="" decoding="async" /> : p.name.slice(0, 1).toUpperCase()}</span>
 );
 
-const load = async (f: File): Promise<HTMLImageElement> => {
+export const load = async (f: File): Promise<HTMLImageElement> => {
   const src = await new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = no; r.readAsDataURL(f); });
   const im = new Image(); im.src = src; await im.decode(); return im;
 };

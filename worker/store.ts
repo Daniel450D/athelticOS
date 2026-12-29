@@ -1,13 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { addDays, isIsoDate, monday, todayIn, diffDays } from '../shared/dates.ts';
 import { buildSessions, buildWeeks, RACE_SPEC, suggestBase, type FixedSession } from '../shared/planner.ts';
+import { roster } from '../shared/shifts.ts';
 import { adapt, adaptWeeks } from '../shared/adapt.ts';
 import { DISH, FOOD, type Food } from '../shared/dishes.ts';
 import { composeWeek, dayPools, nextDish, shoppingList, type Kitchen, type KitchenWeek, type MealDays } from '../shared/kitchen.ts';
 import { toEvent } from '../shared/intervals.ts';
 import { buildSteps, softTitle } from '../shared/workouts.ts';
-import type { Activity, ActivityInput, Block, Connection, Link, Profile, ProfileData, ProfileSummary, Race, Session, Weight } from '../shared/types.ts';
+import type { Activity, ActivityInput, Block, Connection, Link, Profile, ProfileData, ProfileSummary, Race, Session, Shift, Weight } from '../shared/types.ts';
 import { GarminError, isTokens, normalizeActivity, normalizeWeight, pull, type GarminTokens } from './garmin.ts';
+import { readRoster, VisionError, type Vision } from './roster.ts';
 import { check, IcuError, remove, upsert } from './intervals.ts';
 
 const SCHEMA = `
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS connections (profile_id TEXT PRIMARY KEY, provider TE
 CREATE TABLE IF NOT EXISTS intervals (profile_id TEXT PRIMARY KEY, api_key TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT, dirty INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS pushed (profile_id TEXT NOT NULL, id TEXT NOT NULL, date TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (profile_id, id));
 CREATE TABLE IF NOT EXISTS kitchen (week TEXT PRIMARY KEY, days TEXT NOT NULL, bought TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS shifts (profile_id TEXT NOT NULL, date TEXT NOT NULL, start TEXT, end TEXT, PRIMARY KEY (profile_id, date));
 CREATE TABLE IF NOT EXISTS photos (profile_id TEXT PRIMARY KEY, version TEXT NOT NULL, jpeg BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pairings (code TEXT PRIMARY KEY, profile_id TEXT NOT NULL, expires INTEGER NOT NULL);
 `;
@@ -76,6 +79,8 @@ const optNumber = (v: unknown, lo: number, hi: number, field: string) => (v === 
 const oneOf = <T extends string>(v: unknown, list: readonly T[], field: string): T => (list.includes(v as T) ? (v as T) : bad(`${field} ist ungültig.`));
 const date = (v: unknown): string => (isIsoDate(v) ? v : bad('Bitte ein gültiges Datum angeben.'));
 
+const clock = (v: unknown): string => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : bad('Bitte eine gültige Uhrzeit angeben.'));
+
 /** Ein Plan beginnt immer montags, spätestens in acht Wochen. */
 const startDay = (v: unknown, today: string): string => {
   const d = date(v);
@@ -101,6 +106,7 @@ export class FamilyStore extends DurableObject {
   private migrate() {
     if (!this.one("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'feel'")) this.run('ALTER TABLE sessions ADD COLUMN feel INTEGER');
     if (!this.one("SELECT 1 FROM pragma_table_info('profiles') WHERE name = 'day_rules'")) this.run('ALTER TABLE profiles ADD COLUMN day_rules TEXT');
+    if (!this.one("SELECT 1 FROM pragma_table_info('profiles') WHERE name = 'routines'")) this.run('ALTER TABLE profiles ADD COLUMN routines TEXT');
     if (!this.one("SELECT 1 FROM pragma_table_info('races') WHERE name = 'km'")) { this.run('ALTER TABLE races ADD COLUMN km REAL'); this.run('ALTER TABLE races ADD COLUMN climb INTEGER'); }
     // Einmaliger Wunschstart: Vor dem 4. Januar 2027 angelegte Pläne beginnen an diesem Montag.
     const start = '2027-01-04';
@@ -207,6 +213,8 @@ export class FamilyStore extends DurableObject {
       this.replan(p);
       return json(this.data(p));
     }
+    if (sub === 'shifts' && subId === 'read' && m === 'POST') return json(await this.readShifts(body));
+    if (sub === 'shifts' && !subId && m === 'PUT') { this.saveShifts(p, body); return json(this.data(this.profile(id))); }
     if (sub === 'calendar') {
       if (m === 'GET') return this.calendarFeed(p);
       if (m === 'PUT') { this.saveCalendar(p, body); return json(this.data(p)); }
@@ -277,6 +285,8 @@ export class FamilyStore extends DurableObject {
     delete p.created; delete p.calendar_synced;
     const raw = p.day_rules as unknown as string | null;
     p.day_rules = raw ? JSON.parse(raw) : Array(7).fill(null);
+    const list = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : []);
+    p.routines = list(p.routines);
     return p;
   }
   private readProfile(b: any) {
@@ -313,6 +323,8 @@ export class FamilyStore extends DurableObject {
   }
   private updateProfile(p: Profile, b: any) {
     const v = this.readProfile(b);
+    const routines = b.routines === undefined ? p.routines : !Array.isArray(b.routines) || b.routines.length > 10 ? bad('Ungültige Termine.')
+      : b.routines.map((x: any) => ({ day: Math.round(number(x?.day, 0, 6, 'Der Wochentag')), label: text(x?.label, 40, 'einen Namen für den Termin'), time: clock(x?.time), minutes: Math.round(number(x?.minutes, 10, 240, 'Die Dauer')) }));
     if (b.day_rules !== undefined) {
       const ok = Array.isArray(b.day_rules) && b.day_rules.length === 7 && b.day_rules.every((r: unknown) => r === null || ['swim', 'bike', 'run', 'strength', 'off'].includes(r as string));
       if (!ok) bad('Die festen Tage sind ungültig.');
@@ -323,6 +335,7 @@ export class FamilyStore extends DurableObject {
     if (b.day_rules !== undefined) {
       this.run('UPDATE profiles SET day_rules = ? WHERE id = ?', JSON.stringify(b.day_rules), p.id);
     }
+    this.run('UPDATE profiles SET routines = ? WHERE id = ?', JSON.stringify(routines), p.id);
     if (v.calendar_url !== p.calendar_url) {
       this.run("DELETE FROM blocks WHERE profile_id = ? AND source = 'kalender'", p.id);
       this.run('UPDATE profiles SET calendar_synced = NULL WHERE id = ?', p.id);
@@ -330,7 +343,7 @@ export class FamilyStore extends DurableObject {
     this.replan(this.profile(p.id));
   }
   private deleteProfile(id: string) {
-    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed', 'photos']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
+    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed', 'photos', 'shifts']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
     this.run('DELETE FROM profiles WHERE id = ?', id);
   }
 
@@ -369,6 +382,7 @@ export class FamilyStore extends DurableObject {
       sessions: this.sessions('profile_id = ? AND date >= ?', p.id, addDays(today, -120)),
       activities: this.all<Activity>('SELECT * FROM activities WHERE profile_id = ? AND date >= ? ORDER BY start DESC', p.id, addDays(today, -400)),
       weights: this.all<Weight>('SELECT date, kg, source FROM weights WHERE profile_id = ? ORDER BY date', p.id),
+      shifts: this.all<Shift>('SELECT date, start, end FROM shifts WHERE profile_id = ? AND date >= ? ORDER BY date', p.id, addDays(monday(today), -7)),
       blocks: this.all<Block>('SELECT id, date, label, source FROM blocks WHERE profile_id = ? AND date >= ? ORDER BY date', p.id, monday(today)),
       connection: this.one<Connection>('SELECT provider, status, last_sync, message FROM connections WHERE profile_id = ?', p.id),
       intervals: this.one<Link>('SELECT status, last_sync, message, (SELECT count(*) FROM pushed WHERE profile_id = i.profile_id AND date >= ?) AS sent FROM intervals i WHERE profile_id = ?', today, p.id),
@@ -410,7 +424,8 @@ export class FamilyStore extends DurableObject {
     const races = this.races(p.id);
     const fixed = this.all<FixedSession>("SELECT key, date, slot, intensity, status FROM sessions WHERE profile_id = ? AND date >= ? AND (date < ? OR status != 'planned' OR moved = 1)", p.id, addDays(monday(today), -7), today);
     const { weeks, adaptation } = this.outlook(p, races);
-    const plan = buildSessions(p, races, blocked, today, weeks, fixed, adaptation.softUntil);
+    const plan = buildSessions(p, races, blocked, today, weeks, fixed, adaptation.softUntil,
+      roster(this.all<Shift>('SELECT date, start, end FROM shifts WHERE profile_id = ? AND date >= ?', p.id, addDays(monday(today), -1))));
     this.ctx.storage.transactionSync(() => {
       this.run("DELETE FROM sessions WHERE profile_id = ? AND date >= ? AND status = 'planned' AND moved = 0", p.id, today);
       for (const s of plan) {
@@ -455,7 +470,7 @@ export class FamilyStore extends DurableObject {
       const s = this.sessions('id = ? AND profile_id = ?', String(m?.id), p.id)[0];
       if (!s) throw new HttpError(409, 'Der Plan hat sich inzwischen geändert. Bitte noch einmal umlegen.');
       const d = date(m.date);
-      if (s.status !== 'planned' || s.slot === 'race') bad('Nur geplante Einheiten lassen sich umlegen.');
+      if (s.status !== 'planned' || s.slot === 'race' || s.slot === 'routine') bad('Nur geplante Einheiten lassen sich umlegen.');
       if (d < today) bad('Dieser Tag ist schon vorbei.');
       if (Math.abs(diffDays(s.date, d)) > 14) bad('Umlegen geht um höchstens 14 Tage.');
       const soft = m.soft === true;
@@ -478,6 +493,32 @@ export class FamilyStore extends DurableObject {
     if (n < 0 || n > 60) bad('Der Zeitraum muss zwischen einem und 61 Tagen liegen.');
     const label = optText(b.label, 80) ?? 'Keine Zeit';
     for (let i = 0; i <= n; i++) this.run("INSERT INTO blocks VALUES (?, ?, ?, ?, 'manuell')", crypto.randomUUID(), p.id, addDays(from, i), label);
+  }
+
+  // ---------- Dienstplan ----------
+  /** Ersetzt die Einträge im Zeitraum. Schichtarten merkt sich das Profil für das nächste Mal. */
+  /** Foto des Dienstplans ablesen. Gespeichert wird hier nichts, das macht erst saveShifts nach der Kontrolle. */
+  private async readShifts(b: any) {
+    const name = text(b.name, 60, 'den Namen auf dem Plan');
+    if (typeof b.image !== 'string' || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(b.image)) bad('Das Foto ist kein JPEG.');
+    try { return await readRoster((this.env as { AI?: Vision }).AI, b.image, name, this.today()); }
+    catch (e) { if (e instanceof VisionError) throw new HttpError(e.status, e.message); throw e; }
+  }
+  private saveShifts(p: Profile, b: any) {
+    const from = date(b.from); const to = date(b.to); const n = diffDays(from, to);
+    if (n < 0 || n > 100) bad('Der Zeitraum ist zu lang.');
+    if (!Array.isArray(b.days) || b.days.length > 101) return bad('Ungültiger Dienstplan.');
+    const days: Shift[] = b.days.map((x: any) => {
+      const start = x?.start == null ? null : clock(x.start); const end = x?.end == null ? null : clock(x.end);
+      if ((start === null) !== (end === null) || (start && start === end)) bad('Bitte Beginn und Ende des Dienstes angeben.');
+      return { date: date(x?.date), start, end };
+    });
+    if (days.some((d) => d.date < from || d.date > to)) bad('Ein Dienst liegt außerhalb des Zeitraums.');
+    this.ctx.storage.transactionSync(() => {
+      this.run('DELETE FROM shifts WHERE profile_id = ? AND date BETWEEN ? AND ?', p.id, from, to);
+      for (const d of days) this.run('INSERT OR REPLACE INTO shifts VALUES (?, ?, ?, ?)', p.id, d.date, d.start, d.end);
+    });
+    this.replan(p);
   }
 
   // ---------- Kalender ----------
@@ -720,7 +761,7 @@ export class FamilyStore extends DurableObject {
   private exportAll() {
     const out: Record<string, unknown> = { exported: new Date().toISOString() };
     // Ohne Passwort, Anmeldungen und Zugänge zu Garmin und Intervals.icu
-    for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks', 'kitchen']) out[t] = this.all(`SELECT * FROM ${t}`);
+    for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks', 'shifts', 'kitchen']) out[t] = this.all(`SELECT * FROM ${t}`);
     return json(out, 200, { 'Content-Disposition': `attachment; filename="athleten-os-${this.today()}.json"` });
   }
 }

@@ -5,7 +5,7 @@ import { fmtDuration, fmtNum } from '../../shared/metrics.ts';
 import { PHASE_NAME, SPORTS, SPORT_NAME, type PlanWeek } from '../../shared/types.ts';
 import { Headline } from '../ui/glass.tsx';
 import { I } from '../ui/icons.tsx';
-import { color, Field, SessionRow, Sheet, useData } from '../ui/kit.tsx';
+import { color, Duty, Field, SessionRow, Sheet, useData } from '../ui/kit.tsx';
 import { SeasonWave } from '../ui/SeasonWave.tsx';
 
 const kind = (w: PlanWeek) => (w.cycle === 4 ? (w.phase === 'uebergang' ? 'Regeneration nach dem Rennen' : 'Erholungswoche') : w.cycle ? `Belastungswoche ${w.cycle} von 3` : PHASE_NAME[w.phase]);
@@ -43,7 +43,7 @@ export function Plan() {
             <AnimatePresence initial={false}>{is && <motion.div key="d" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.32, ease: [0.3, 0.9, 0.3, 1] }} style={{ overflow: 'hidden' }}>
               <div className="panel stack" style={{ margin: '8px 0' }}>{days.map((d) => { const l = ses.filter((s) => s.date === d); const b = data.blocks.filter((x) => x.date === d); if (d < today && !l.length) return null;
                 return <div key={d} className="stack" style={{ gap: 8 }}><div className="between small"><span style={{ fontWeight: 600 }}>{WD_LONG[weekday(d)]}</span><span className="soft">{fmtDay(d)}</span></div>
-                  {b.map((x) => <div key={x.id} className="between small soft"><span>{x.label}</span>{x.source === 'manuell' && <button style={{ textDecoration: 'underline', minHeight: 32 }} onClick={() => send('DELETE', `/blocks/${x.id}`, {}, 'Tag wieder frei. Der Plan ist angepasst.')}>Aufheben</button>}</div>)}
+                  <Duty date={d} />{b.map((x) => <div key={x.id} className="between small soft"><span>{x.label}</span>{x.source === 'manuell' && <button style={{ textDecoration: 'underline', minHeight: 32 }} onClick={() => send('DELETE', `/blocks/${x.id}`, {}, 'Tag wieder frei. Der Plan ist angepasst.')}>Aufheben</button>}</div>)}
                   {l.map((s) => <SessionRow key={s.key} s={s} onOpen={() => openSession(s)} />)}{!l.length && !b.length && <p className="soft small">Frei</p>}</div>; })}</div>
             </motion.div>}</AnimatePresence></div></Zoom>;
         })}

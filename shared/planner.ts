@@ -2,6 +2,7 @@ import { addDays, diffDays, monday, weekday } from './dates.ts';
 import { dayAllows, groupOf, type RaceGroup } from './types.ts';
 import type { PlannedSession, PlanWeek, Phase, Profile, Race, RaceType, Session, Slot, Sport } from './types.ts';
 import { clash } from './rebalance.ts';
+import { working, workDay, type Roster } from './shifts.ts';
 import { buildSteps, softTitle } from './workouts.ts';
 
 /** Belastung innerhalb eines Blocks: drei steigende Wochen, dann Erholung. */
@@ -115,11 +116,12 @@ export type FixedSession = Pick<Session, 'key' | 'date' | 'slot' | 'intensity' |
  * am Wochenende, aktive Erholung immer am Tag nach dem langen Lauf, keine zwei
  * intensiven Einheiten nacheinander (außer lange Ausfahrt und langer Lauf am
  * Wochenende). Um feststehende Einheiten wird herumgeplant. Feste Tage aus dem
- * Profil gehen vor: Dort steht nur die gewählte Sportart oder gar nichts.
+ * Profil gehen vor: Dort steht nur die gewählte Sportart oder gar nichts. Mit
+ * Dienstplan rücken lange und harte Einheiten auf Tage, die das hergeben.
  */
 export function buildSessions(
-  profile: Pick<Profile, 'hours_base' | 'hours_max' | 'cycle_start' | 'level' | 'ftp' | 'hr_max'> & Partial<Pick<Profile, 'day_rules'>>,
-  races: Race[], blocked: Set<string>, today: string, weeks = buildWeeks(profile, races, today), fixed: FixedSession[] = [], softUntil: string | null = null,
+  profile: Pick<Profile, 'hours_base' | 'hours_max' | 'cycle_start' | 'level' | 'ftp' | 'hr_max'> & Partial<Pick<Profile, 'day_rules' | 'routines'>>,
+  races: Race[], blocked: Set<string>, today: string, weeks = buildWeeks(profile, races, today), fixed: FixedSession[] = [], softUntil: string | null = null, shifts: Roster = new Map(),
 ): PlannedSession[] {
   const out: PlannedSession[] = [];
   const rules = profile.day_rules; const ruled = !!rules?.some(Boolean);
@@ -144,10 +146,18 @@ export function buildSessions(
     // Ein reiner Schwimmtag bekommt jede Woche seine Einheit. Ihre Zeit geht vom übrigen Umfang ab.
     const swimDays = days.filter((d, i) => rules?.[i] === 'swim' && !blocked.has(d) && !races.some((r) => r.date === d) && !(current && d < today));
     const extraSwim = swimDays.length && fits(days[4], 'swim') && rules?.[4] !== 'swim' || swimDays.length > 1 ? clamp(r5(week.hours * 6), 30, 45) : 0;
-    const minutes = week.hours * 60 - extraSwim;
+    // Feste Termine zählen zum Umfang. Fällt einer in den Dienst, entfällt er.
+    const routines = (profile.routines ?? []).map((r, i) => ({ ...r, slotKey: `${week.start}:routine${i}`, date: days[r.day] }))
+      .filter((r) => !blocked.has(r.date) && !races.some((x) => x.date === r.date) && !working(shifts, r.date, r.time, r.minutes));
+    const minutes = Math.max(week.hours * 30, week.hours * 60 - extraSwim - routines.reduce((t, r) => t + r.minutes, 0));
+    const work = new Map(days.map((d) => [d, workDay(shifts, d)])); const at = (d: string) => work.get(d) ?? workDay(shifts, d);
+    const onShift = days.some((d) => shifts.has(d));
+    /** Bei Schichtdienst kommen nach den Wunschtagen alle übrigen Tage in Frage. */
+    const wide = (prefs: number[]) => (onShift ? [...prefs, ...[5, 6, 4, 3, 2, 1, 0].filter((p) => !prefs.includes(p))] : prefs);
     const step = week.cycle === 0 || week.cycle === 4 ? 0 : week.cycle;
 
-    const add = (date: string, slot: Slot, sport: Sport, title: string, min: number, intensity: PlannedSession['intensity']) => {
+    const add = (date: string, slot: Slot, sport: Sport, title: string, want: number, intensity: PlannedSession['intensity']) => {
+      const min = Math.min(want, at(date).cap);
       used.set(date, [...(used.get(date) ?? []), slot]);
       out.push({
         key: slot === 'recovery' ? `${date}:recovery` : `${week.start}:${slot}`, date, slot, sport, title, minutes: min, intensity,
@@ -163,6 +173,8 @@ export function buildSessions(
         for (const p of prefs) {
           const d = days[p]; const have = used.get(d) ?? [];
           if (!fits(d, sport)) continue;
+          // Neben einem Dienst bleibt Zeit für höchstens eine Einheit.
+          if (have.length && at(d).cap < Infinity) continue;
           if ((current && d < today) || blocked.has(d) || raceDays.has(d) || have.length > load || have.includes('recovery')) continue;
           if (opts.quality && (dayBeforeRace(d) || have.some((s) => QUALITY.includes(s)))) continue;
           return d;
@@ -174,12 +186,28 @@ export function buildSessions(
     /** Wie find, aber ohne intensive Nachbartage. Geht das nicht auf, wird die Einheit locker. */
     const findSpaced = (sport: Sport, prefs: number[], slot: Slot): { date: string; easy: boolean } | null => {
       const near = [...standing, ...out];
-      const ok = prefs.filter((p) => !near.some((s) => clash({ slot, intensity: 4, date: days[p] }, s)));
+      const ok = prefs.filter((p) => at(days[p]).hard && !near.some((s) => clash({ slot, intensity: 4, date: days[p] }, s)));
       const d = find(sport, ok, { quality: true });
       if (d) return { date: d, easy: false };
       const any = find(sport, prefs, { quality: true });
       return any ? { date: any, easy: true } : null;
     };
+
+    /** Lange Einheiten: erst das Wochenende, bei Dienst der nächste freie Tag, sonst gekürzt. */
+    const findLong = (sport: Sport, prefs: number[], slot: Slot, need: number): string | null => {
+      const opts = { quality: true, max: 1 };
+      if (!onShift) return find(sport, prefs, opts);
+      const near = [...standing, ...out];
+      const apart = wide(prefs).filter((p) => !near.some((s) => clash({ slot, intensity: 2, date: days[p] }, s)));
+      return find(sport, apart.filter((p) => at(days[p]).cap >= need), opts) ?? find(sport, apart.filter((p) => at(days[p]).cap >= 60), opts) ?? find(sport, prefs, opts);
+    };
+
+    for (const x of routines) {
+      if (fixedKeys.has(x.slotKey) || (current && x.date < today)) continue;
+      used.set(x.date, [...(used.get(x.date) ?? []), 'routine']);
+      out.push({ key: x.slotKey, date: x.date, slot: 'routine', sport: 'strength', title: x.label, minutes: x.minutes, intensity: 2,
+        steps: buildSteps({ slot: 'routine', minutes: x.minutes, step: 0, phase: week.phase, raceType: null, level: profile.level, ftp: null, hrMax: null, variant: 0 }) });
+    }
 
     // Die aktive Erholung folgt dem langen Lauf, auch über die Wochengrenze.
     const placeRecovery = (d: string) => {
@@ -227,19 +255,19 @@ export function buildSessions(
     let runDay: string | null = null;
     if (!(important && weekday(main!.date) >= 5)) {
       const kept = fixedKeys.get(`${week.start}:longrun`);
-      runDay = kept ? (kept.status === 'skipped' ? null : kept.date) : find('run', [6, 5], { quality: true, max: 1 });
+      runDay = kept ? (kept.status === 'skipped' ? null : kept.date) : findLong('run', [6, 5], 'longrun', runMin);
       if (runDay) {
-        if (!kept) add(runDay, 'longrun', 'run', easy ? 'Langer Lauf, verkürzt' : 'Langer Lauf', runMin, 2);
+        if (!kept) add(runDay, 'longrun', 'run', easy || at(runDay).cap < runMin ? 'Langer Lauf, verkürzt' : 'Langer Lauf', runMin, 2);
         recoveryDate = addDays(runDay, 1);
         if (recoveryDate <= days[6]) { placeRecovery(recoveryDate); }
       }
-      let rideDay = isFixed('longride') ? null : find('bike', [5, 6], { quality: true, max: 1 });
+      let rideDay = isFixed('longride') ? null : findLong('bike', [5, 6], 'longride', rideMin);
       const indoor = !rideDay;
       if (!rideDay && !isFixed('longride')) { rideDay = findSpaced('bike', [3, 4, 2, 1], 'longride')?.date ?? null; rideMin = Math.min(rideMin, 90); }
       if (rideDay) {
-        add(rideDay, 'longride', 'bike', indoor ? 'Ausfahrt, kompakt unter der Woche' : easy ? 'Ausfahrt, verkürzt' : 'Lange Ausfahrt', rideMin, 2);
+        add(rideDay, 'longride', 'bike', indoor ? 'Ausfahrt, kompakt unter der Woche' : easy || at(rideDay).cap < rideMin ? 'Ausfahrt, verkürzt' : 'Lange Ausfahrt', rideMin, 2);
         const tri = focus === 'tri';
-        if (tri && !easy && !indoor && (week.phase === 'wettkampf' || (week.phase === 'aufbau' && week.cycle === 3)) && !isFixed('brick') && fits(rideDay, 'run')) {
+        if (tri && !easy && !indoor && (week.phase === 'wettkampf' || (week.phase === 'aufbau' && week.cycle === 3)) && !isFixed('brick') && fits(rideDay, 'run') && at(rideDay).cap === Infinity) {
           add(rideDay, 'brick', 'run', 'Koppellauf', 10 + 5 * Math.max(1, step), 3);
         }
       }
@@ -252,26 +280,26 @@ export function buildSessions(
 
     // --- Unter der Woche ---
     const spare = (d: string) => softUntil !== null && d <= softUntil;
-    const swimDay = isFixed('swim') ? null : find('swim', [4, ...swimDays.map(weekday), 2, 3, 1]);
+    const swimDay = isFixed('swim') ? null : find('swim', wide([4, ...swimDays.map(weekday), 2, 3, 1]));
     if (swimDay) add(swimDay, 'swim', 'swim', easy ? 'Schwimmen, Technik' : 'Schwimmen', swimMin, easy ? 2 : 3);
     const own = extraSwim && !isFixed('swim2') ? swimDays.find((d) => !used.get(d)?.includes('swim')) : undefined;
     if (own) add(own, 'swim2', 'swim', 'Schwimmtechnik', extraSwim, 2);
     const placeRun = () => {
-      const q = isFixed('runq') ? null : easy ? { date: find('run', [1, 2, 3], { quality: true }), easy } : findSpaced('run', [1, 2, 3], 'runq');
+      const q = isFixed('runq') ? null : easy ? { date: find('run', wide([1, 2, 3]), { quality: true }), easy } : findSpaced('run', wide([1, 2, 3]), 'runq');
       if (!q?.date) return;
       const soft = q.easy || spare(q.date);
       add(q.date, 'runq', 'run', soft ? softTitle('runq') : week.phase === 'grundlage' ? 'Lauf mit Steigerungen' : 'Laufintervalle', runQ, soft ? 2 : week.phase === 'grundlage' ? 3 : 4);
     };
     const placeRide = () => {
-      const q = isFixed('bikeq') ? null : easy ? { date: find('bike', [3, 2, 1], { quality: true }), easy } : findSpaced('bike', [3, 2, 1], 'bikeq');
+      const q = isFixed('bikeq') ? null : easy ? { date: find('bike', wide([3, 2, 1]), { quality: true }), easy } : findSpaced('bike', wide([3, 2, 1]), 'bikeq');
       if (!q?.date) return;
       const soft = q.easy || spare(q.date);
       add(q.date, 'bikeq', 'bike', soft ? softTitle('bikeq') : week.phase === 'grundlage' ? 'Rad, Tempo' : 'Rad, Schwelle', bikeQ, soft ? 2 : week.phase === 'grundlage' ? 3 : 4);
     };
     // Lassen feste Tage nur eine harte Einheit unter der Woche zu, wechseln sich Rad und Lauf ab.
-    const rideFirst = ruled && (focus === 'bike' || (focus !== 'run' && index % 2 === 1));
+    const rideFirst = (ruled || onShift) && (focus === 'bike' || (focus !== 'run' && index % 2 === 1));
     for (const place of rideFirst ? [placeRide, placeRun] : [placeRun, placeRide]) place();
-    const s1 = isFixed('strength') ? null : find('strength', [2, 1, 3, 4]);
+    const s1 = isFixed('strength') ? null : find('strength', wide([2, 1, 3, 4]));
     if (s1) add(s1, 'strength', 'strength', 'Calisthenics', strengthMin, easy ? 2 : 3);
     if (week.hours >= 6 && !easy && week.phase !== 'tapering' && !isFixed('strength2')) {
       const s2 = find('strength', [1, 4, 3].filter((p) => !used.get(days[p])?.includes('strength')));

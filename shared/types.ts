@@ -6,6 +6,12 @@ export type Level = 'einstieg' | 'fortgeschritten' | 'erfahren';
 /** Vorgabe für einen Wochentag: nur diese Sportart, trainingsfrei oder nichts Besonderes */
 export type DayRule = PlanSport | 'off' | null;
 
+/** Fester Termin, der jede Woche stattfindet und als Belastung zählt */
+export interface Routine { day: number; label: string; time: string; minutes: number }
+/** Schichtart mit Beginn und Ende; ohne Zeiten ist der Tag frei */
+/** Dienst an einem Tag. Ohne Zeiten steht der Tag als frei auf dem Dienstplan. */
+export interface Shift { date: string; start: string | null; end: string | null }
+
 export interface Profile {
   id: string;
   name: string;
@@ -26,6 +32,7 @@ export interface Profile {
   calendar_url: string | null;
   /** Sieben Einträge, Montag bis Sonntag */
   day_rules: DayRule[];
+  routines: Routine[];
 }
 
 export type RaceType =
@@ -42,7 +49,7 @@ export interface Race {
 
 export type Slot =
   | 'longrun' | 'longride' | 'recovery' | 'swim' | 'swim2' | 'bikeq' | 'runq'
-  | 'strength' | 'strength2' | 'easyrun' | 'brick' | 'race' | 'opener';
+  | 'strength' | 'strength2' | 'easyrun' | 'brick' | 'race' | 'opener' | 'routine';
 
 /** Zielbereich in Prozent von Maximalpuls oder FTP */
 export type Target = ['hr' | 'ftp', number, number];
@@ -107,7 +114,7 @@ export interface Adaptation {
 export interface ProfileData {
   kitchen: Kitchen;
   profile: Profile; races: Race[]; sessions: Session[]; weeks: PlanWeek[];
-  activities: Activity[]; weights: Weight[]; blocks: Block[];
+  activities: Activity[]; weights: Weight[]; blocks: Block[]; shifts: Shift[];
   connection: Connection | null; intervals: Link | null; adaptation: Adaptation; calendar_synced: string | null;
 }
 export interface ProfileSummary {

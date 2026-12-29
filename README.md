@@ -35,6 +35,9 @@ Dieses Repository ist öffentlich und enthält nur Code. Alle Trainings- und Gew
 - Intensive Einheiten liegen nie an aufeinanderfolgenden Tagen, ausgenommen lange Ausfahrt und langer Lauf am Wochenende. Beim Umlegen schlägt die App passende Änderungen an den Nachbartagen vor (`shared/rebalance.ts`).
 - Ziele können Triathlons, Laufevents, Radevents oder Freiwasserschwimmen sein. Ein Lauf- oder Radziel verschiebt die Wochenzeit auf diese Sportart, die anderen laufen kürzer weiter. Freie Strecken werden aus Kilometern und Höhenmetern geschätzt.
 - Feste Tage gelten pro Profil (*Einstellungen → Feste Tage*): ein Wochentag nur für eine Sportart oder trainingsfrei. Ein reiner Schwimmtag bekommt jede Woche seine Einheit, Schwimmen am Freitag bleibt.
+- Wöchentliche Termine wie ein Kurs stehen an derselben Stelle. Sie zählen zum Umfang und bleiben beim Umlegen stehen.
+- Mit Dienstplan (*Einstellungen → Dienstplan*) rücken lange und harte Einheiten auf freie Tage. Vor und nach Nachtdiensten, bei Diensten ab 10 Stunden und bei weniger als 11 Stunden Pause bleibt es kurz und locker (`shared/shifts.ts`).
+- Ein Foto vom Dienstplan liest Workers AI im eigenen Cloudflare-Konto ab (`worker/roster.ts`). Es wird nicht gespeichert, übernommen werden nur die geprüften Dienste der gesuchten Person. Im kostenlosen Tarif gibt es ein Tageskontingent, danach hilft das Eintragen von Hand.
 - Hauptziele bekommen 1 bis 3 Wochen Tapering und danach eine Regenerationswoche. Zwischenziele entlasten nur ihre Woche.
 - Der Plan reagiert auf die Wirklichkeit (`shared/adapt.ts`): Unter 80 % geschafftem Umfang in den letzten beiden Belastungswochen sinken diese und die nächste Woche, höchstens um 30 %. War eine Einheit zu viel, werden Intervalle drei Tage lang locker. Verpasstes wird nicht nachgeholt.
 - Ein Plan beginnt immer montags. Tage davor zählen nicht als verpasst.

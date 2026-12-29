@@ -89,6 +89,8 @@ export function buildSteps(c: Ctx): Step[] {
     }
     case 'easyrun':
       return [{ label: `${c.minutes} min`, detail: `Ganz locker, ${pulse(c, 62, 73)}`, work: [one('active', c.minutes, hr(62, 73))] }];
+    case 'routine':
+      return [{ label: `${c.minutes} min`, detail: 'Fester Termin. Zählt bei der Belastung mit, die übrige Woche ist entsprechend kürzer.' }];
     case 'opener':
       return [{ label: '15 min', detail: 'Locker laufen, 3 × 20 s Renntempo', work: [one('warmup', 11, hr(60, 75)), reps(3, 20, hr(75, 90), 60, hr(60, 75))] }, { label: '5 min', detail: 'Mobilität, dann Beine hoch' }];
     case 'swim': case 'swim2': {
