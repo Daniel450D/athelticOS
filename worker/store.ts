@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS connections (profile_id TEXT PRIMARY KEY, provider TE
 CREATE TABLE IF NOT EXISTS intervals (profile_id TEXT PRIMARY KEY, api_key TEXT NOT NULL, status TEXT NOT NULL, last_sync TEXT, message TEXT, dirty INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS pushed (profile_id TEXT NOT NULL, id TEXT NOT NULL, date TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (profile_id, id));
 CREATE TABLE IF NOT EXISTS kitchen (week TEXT PRIMARY KEY, days TEXT NOT NULL, bought TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS photos (profile_id TEXT PRIMARY KEY, version TEXT NOT NULL, jpeg BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pairings (code TEXT PRIMARY KEY, profile_id TEXT NOT NULL, expires INTEGER NOT NULL);
 `;
 
@@ -43,6 +44,7 @@ const YEAR = 365 * 86400;
 const COOKIE = 'aos';
 const PBKDF2_ROUNDS = 25_000; // passt ins CPU-Budget des kostenlosen Tarifs
 const MAX_BODY = 4_000_000;
+const MAX_PHOTO = 600_000;
 
 class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 const bad = (m: string): never => { throw new HttpError(400, m); };
@@ -169,6 +171,13 @@ export class FamilyStore extends DurableObject {
       if (m === 'PUT') { this.updateProfile(p, body); return json(this.data(this.profile(id))); }
       if (m === 'DELETE') { this.deleteProfile(p.id); return json({ ok: true }); }
     }
+    if (sub === 'photo') {
+      if (m === 'GET') return this.photo(req, id);
+      if (m === 'PUT') this.savePhoto(id, body.image);
+      else if (m === 'DELETE') this.run('DELETE FROM photos WHERE profile_id = ?', id);
+      else throw new HttpError(405, 'Nicht erlaubt.');
+      return json({ ok: true });
+    }
     if (sub === 'races') {
       if (m === 'POST') this.saveRace(p, crypto.randomUUID(), body);
       else if (m === 'PUT' && subId && this.one('SELECT 1 FROM races WHERE id = ? AND profile_id = ?', subId, id)) this.saveRace(p, subId, body);
@@ -263,7 +272,7 @@ export class FamilyStore extends DurableObject {
   // ---------- Profile ----------
   private today() { return todayIn(); }
   private profile(id: string): Profile {
-    const p = this.one<Profile & { created?: number; calendar_synced?: string | null }>('SELECT * FROM profiles WHERE id = ?', id);
+    const p = this.one<Profile & { created?: number; calendar_synced?: string | null }>('SELECT *, (SELECT version FROM photos WHERE profile_id = profiles.id) AS photo FROM profiles WHERE id = ?', id);
     if (!p) throw new HttpError(404, 'Dieses Profil gibt es nicht mehr.');
     delete p.created; delete p.calendar_synced;
     const raw = p.day_rules as unknown as string | null;
@@ -321,8 +330,22 @@ export class FamilyStore extends DurableObject {
     this.replan(this.profile(p.id));
   }
   private deleteProfile(id: string) {
-    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
+    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed', 'photos']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
     this.run('DELETE FROM profiles WHERE id = ?', id);
+  }
+
+  /** Nur angemeldet erreichbar. Der Browser fragt vor jeder Anzeige nach, damit nach dem Abmelden nichts übrig bleibt. */
+  private photo(req: Request, id: string): Response {
+    const p = this.one<{ version: string; jpeg: ArrayBuffer }>('SELECT version, jpeg FROM photos WHERE profile_id = ?', id);
+    if (!p) throw new HttpError(404, 'Dieses Profil hat kein Foto.');
+    const headers = { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache', ETag: `"${p.version}"`, 'X-Content-Type-Options': 'nosniff' };
+    return req.headers.get('If-None-Match')?.includes(p.version) ? new Response(null, { status: 304, headers }) : new Response(p.jpeg, { headers });
+  }
+  private savePhoto(id: string, v: unknown) {
+    let bytes = new Uint8Array();
+    if (typeof v === 'string' && v.length < MAX_PHOTO * 1.4) try { bytes = Uint8Array.from(atob(v), (c) => c.charCodeAt(0)); } catch { /* unten gemeldet */ }
+    if (bytes.length > MAX_PHOTO || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) bad('Dieses Foto lässt sich nicht speichern.');
+    this.run('INSERT INTO photos VALUES (?, ?, ?) ON CONFLICT (profile_id) DO UPDATE SET version = excluded.version, jpeg = excluded.jpeg', id, random(8), bytes.buffer);
   }
 
   private sessions(where: string, ...p: unknown[]): Session[] {

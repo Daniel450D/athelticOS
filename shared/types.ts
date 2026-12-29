@@ -9,6 +9,8 @@ export type DayRule = PlanSport | 'off' | null;
 export interface Profile {
   id: string;
   name: string;
+  /** Fassung des Profilfotos, null ohne Foto */
+  photo: string | null;
   birth_year: number | null;
   height_cm: number | null;
   target_weight: number | null;

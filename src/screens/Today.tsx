@@ -1,4 +1,5 @@
 import { motion } from 'motion/react';
+import { Face } from '../ui/Photo.tsx';
 import { useMemo, useState } from 'react';
 import { addDays, diffDays, fmtDay, fmtLong, monday, WD_SHORT } from '../../shared/dates.ts';
 import { fuelFor } from '../../shared/fuel.ts';
@@ -34,7 +35,7 @@ export function Today() {
 
   return (
     <>
-      <div className="bar-top"><button className="who" onClick={leave} aria-label={`${data.profile.name}, Profil wechseln`}><I n="swap" size={20} />{data.profile.name}</button><button className="icon-btn" onClick={openSettings} aria-label="Einstellungen"><I n="gear" /></button></div>
+      <div className="bar-top"><button className="who" onClick={leave} aria-label={`${data.profile.name}, Profil wechseln`}>{data.profile.photo ? <Face p={data.profile} className="small" /> : <I n="swap" size={20} />}{data.profile.name}</button><button className="icon-btn" onClick={openSettings} aria-label="Einstellungen"><I n="gear" /></button></div>
       <Headline tall over={fmtLong(today)} a={race ? (left === 0 ? `Heute ist ${race.name}.` : `${left} ${left === 1 ? 'Tag' : 'Tage'} bis ${race.name}.`) : soon ? 'Bald geht es los.' : `${week ? PHASE_NAME[week.phase] : 'Training'} läuft.`} b={plan}
         facts={[cycle, goal > 0 && `${fmtNum(goal)} h geplant`]} />
       <div className="grid">

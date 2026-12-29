@@ -5,17 +5,19 @@ import { api, call } from '../lib/api.ts';
 import { busyDays } from '../lib/calendar.ts';
 import { readFile } from '../lib/importers.ts';
 import { Field, Sheet, useData } from '../ui/kit.tsx';
+import { PhotoEditor } from '../ui/Photo.tsx';
 import { ProfileForm } from './ProfileForm.tsx';
 
 const stamp = (iso: string) => new Date(iso).toLocaleString('de-DE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-type View = 'menu' | 'profile' | 'days' | 'garmin' | 'watch' | 'files' | 'calendar' | 'family';
+type View = 'menu' | 'profile' | 'photo' | 'days' | 'garmin' | 'watch' | 'files' | 'calendar' | 'family';
 
 export function Settings({ open, onClose, onLogout }: { open: boolean; onClose: () => void; onLogout: () => void }) {
-  const [view, setView] = useState<View>('menu'); const { data } = useData(); const c = data.connection; const w = data.intervals;
+  const [view, setView] = useState<View>('menu'); const { data, setData, toast } = useData(); const c = data.connection; const w = data.intervals;
   const close = () => { onClose(); setTimeout(() => setView('menu'), 300); };
-  const title: Record<View, string> = { menu: 'Einstellungen', profile: 'Profil', days: 'Feste Tage', garmin: 'Garmin Connect', watch: 'Training auf Uhr und Zwift', files: 'Zwift und Dateien', calendar: 'Kalender', family: 'Familie und Daten' };
+  const title: Record<View, string> = { menu: 'Einstellungen', profile: 'Profil', photo: 'Profilfoto', days: 'Feste Tage', garmin: 'Garmin Connect', watch: 'Training auf Uhr und Zwift', files: 'Zwift und Dateien', calendar: 'Kalender', family: 'Familie und Daten' };
   const items: [View, string, string][] = [
     ['profile', 'Profil', `${data.profile.name}, höchstens ${String(data.profile.hours_max).replace('.', ',')} h pro Woche`],
+    ['photo', 'Profilfoto', data.profile.photo ? 'Ändern oder entfernen' : 'Noch keins'],
     ['days', 'Feste Tage', data.profile.day_rules.map((r, i) => r && `${WD_SHORT[i]}: ${ruleText(r)}`).filter(Boolean).join(', ') || 'Keine Vorgaben'],
     ['garmin', 'Garmin Connect', c ? (c.status === 'error' ? c.message ?? 'Gestört' : `Verbunden, zuletzt ${c.last_sync ? stamp(c.last_sync) : 'nie'}`) : 'Nicht verbunden'],
     ['watch', 'Training auf Uhr und Zwift', w ? (w.status === 'error' ? w.message ?? 'Gestört' : `Verbunden, ${w.sent} ${w.sent === 1 ? 'Einheit' : 'Einheiten'} gesendet`) : 'Nicht verbunden'],
@@ -26,6 +28,7 @@ export function Settings({ open, onClose, onLogout }: { open: boolean; onClose: 
     {view !== 'menu' && <button className="soft" style={{ justifySelf: 'start', minHeight: 36 }} onClick={() => setView('menu')}>Zurück zur Übersicht</button>}
     {view === 'menu' && <ul className="list">{items.map(([v, t, s]) => <li key={v}><button style={{ width: '100%', minHeight: 48 }} onClick={() => setView(v)}><span style={{ fontWeight: 600, display: 'block' }}>{t}</span><span className="soft small">{s}</span></button></li>)}</ul>}
     {view === 'profile' && <ProfileView onDone={() => setView('menu')} />}
+    {view === 'photo' && <PhotoEditor profile={data.profile} onSaved={async () => { setData(await api.profile(data.profile.id)); toast('Profilfoto aktualisiert.'); setView('menu'); }} />}
     {view === 'days' && <Days onDone={() => setView('menu')} />}
     {view === 'garmin' && <Garmin />}{view === 'watch' && <Watch />}{view === 'files' && <Files />}{view === 'calendar' && <Calendar />}{view === 'family' && <Family onLogout={onLogout} onClose={close} />}
   </Sheet>;
@@ -114,7 +117,7 @@ function Calendar() {
 
 function Family({ onLogout, onClose }: { onLogout: () => void; onClose: () => void }) {
   const { data, toast, leave } = useData(); const [old, setOld] = useState(''); const [pw, setPw] = useState(''); const [err, setErr] = useState(''); const [name, setName] = useState('');
-  return <><div className="stack"><h3>Sicherung</h3><p className="soft">Alle Profile, Trainings, Gewichte und Wettkämpfe als Datei. Passwort und Zugänge zu Garmin und Intervals.icu sind nicht enthalten.</p><a className="btn" style={{ textDecoration: 'none', color: 'inherit' }} href="/api/export" download>Sicherung herunterladen</a></div>
+  return <><div className="stack"><h3>Sicherung</h3><p className="soft">Alle Profile, Trainings, Gewichte und Wettkämpfe als Datei. Passwort und Zugänge zu Garmin und Intervals.icu sind nicht enthalten, Profilfotos auch nicht.</p><a className="btn" style={{ textDecoration: 'none', color: 'inherit' }} href="/api/export" download>Sicherung herunterladen</a></div>
     <form onSubmit={async (e) => { e.preventDefault(); setErr(''); try { await call('PUT', 'password', { old, password: pw }); setOld(''); setPw(''); toast('Passwort geändert. Andere Geräte melden sich neu an.'); } catch (x) { setErr((x as Error).message); } }}><h3>Familienpasswort ändern</h3><Field label="Bisheriges Passwort"><input type="password" required value={old} onChange={(e) => setOld(e.target.value)} autoComplete="current-password" /></Field><Field label="Neues Passwort" hint="Mindestens 10 Zeichen"><input type="password" required value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" /></Field>{err && <p className="err" role="alert">{err}</p>}<button className="btn">Passwort ändern</button></form>
     <button className="btn" onClick={onLogout}>Dieses Gerät abmelden</button>
     <form onSubmit={async (e) => { e.preventDefault(); try { await call('DELETE', `profiles/${data.profile.id}`); onClose(); leave(); } catch (x) { toast((x as Error).message); } }}><h3>Profil löschen</h3><Field label={`Zum Bestätigen „${data.profile.name}“ eingeben`} hint="Alle Daten dieses Profils werden endgültig entfernt."><input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" /></Field><button className="btn bad" disabled={name.trim() !== data.profile.name}>Profil endgültig löschen</button></form></>;

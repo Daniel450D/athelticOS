@@ -19,6 +19,7 @@ export const Icon = {
   body: 'M4 5h16v15H4zM8 9.5a5.5 5.5 0 0 1 8 0l-3 2.5h-2z',
   goal: 'M5 22V3M5 4h13l-3 4.5L18 13H5',
   gear: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 9.5v-5M8 19.5v-5',
+  camera: 'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7',
   close: 'M6 6l12 12M18 6 6 18', plus: 'M12 5v14M5 12h14', check: 'M5 13l4.5 4.5L19 7', down: 'M6 9l6 6 6-6', swap: 'M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7', trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13',
 } as const;
 export const I = ({ n, size }: { n: keyof typeof Icon; size?: number }) => <S d={Icon[n]} size={size} />;
