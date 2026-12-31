@@ -34,7 +34,9 @@ const mean = (a: number[]) => a.reduce((t, x) => t + x, 0) / a.length;
 
 /** Lücken füllen, Ausreißer glätten, ohne die Kurve zeitlich zu verschieben. */
 function smooth(v: number[], sigma: number): number[] {
-  const m = v.map((x, i) => (i && i < v.length - 1 ? median([v[i - 1], x, v[i + 1]]) : x));
+  // Nur echte Sprünge ersetzen. Ein Median über alles würde bei 30 Bildern pro Sekunde auch das Aufsetzen verwischen.
+  const off = v.map((x, i) => (i && i < v.length - 1 ? Math.abs(x - (v[i - 1] + v[i + 1]) / 2) : 0)); const limit = median(off) * 5;
+  const m = v.map((x, i) => (off[i] > limit && i && i < v.length - 1 ? median([v[i - 1], x, v[i + 1]]) : x));
   if (sigma < 0.3) return m;
   const r = Math.ceil(sigma * 3);
   return m.map((_, i) => { let s = 0; let w = 0; for (let k = -r; k <= r; k++) { const x = m[i + k]; if (x === undefined) continue; const g = Math.exp(-(k * k) / (2 * sigma * sigma)); s += g * x; w += g; } return s / w; });
@@ -101,10 +103,18 @@ export function seenCadence(all: PoseFrame[]): number | null {
   const p = period([gap(0), gap(1)], 0.45 / dt, 1e9);
   return p ? 120 / (p * dt) : null;
 }
-/** Zeitlupen laufen meist mit 2-, 4- oder 8-facher Dehnung. Gewählt wird die, bei der die Schrittfrequenz menschlich ist. */
-export const guessSlow = (seen: number) => [1, 2, 4, 8].reduce((a, b) => (Math.abs(Math.log((seen * b) / 168)) < Math.abs(Math.log((seen * a) / 168)) ? b : a));
+/**
+ * Passt das Gesehene zu einer k-fachen Zeitlupe? Die Bilder müssen dafür im Abstand k/30 s aufgenommen sein.
+ * Gröbere Abstände zählen schnelle Schritte leicht nur halb, darum gilt jede Stufe nur für ihre eigene Dehnung.
+ */
+export function slowFits(frames: PoseFrame[], k: number, cadence: number | null): number | null {
+  const seen = seenCadence(frames); if (!seen) return null;
+  if (!cadence) return seen * k > 135 && seen * k < 235 ? k : null;
+  const slow = cadence / seen; return slow / k > 0.7 && slow / k < 1.42 ? (Math.abs(slow - 1) < 0.12 ? 1 : slow) : null;
+}
+export const SLOWS = [1, 2, 4, 8];
 
-export interface Measured extends GaitResult { side: 'left' | 'right'; dir: 1 | -1; at: Record<Moment, number> }
+export interface Measured extends GaitResult { side: 'left' | 'right'; dir: 1 | -1; at: Record<Moment, number>; /** Punkte der drei Momente mit richtig zugeordneten Beinen */ points: Record<Moment, Pt[]> }
 
 export function measure(input: PoseFrame[], opt: { heightCm: number | null; slow: number; speed: number | null }): Measured {
   const [start, end] = longest(input); const frames = untangle(input.slice(start, end));
@@ -130,32 +140,34 @@ export function measure(input: PoseFrame[], opt: { heightCm: number | null; slow
 
   /** Bodenkontakte einer Seite als Bildnummern mit Nachkommastellen */
   const contacts = (s: number) => {
-    const low = all((i) => Math.max(Y[29 + s][i], Y[31 + s][i])); const w = Math.round(T / 2); const ax = swingX(s);
+    const w = Math.round(T / 2); const ax = swingX(s);
     const level = (v: number[]) => all((i) => { const a = v.slice(Math.max(0, i - w), i + w + 1).sort((x, y) => y - x); return a[Math.floor(a.length * 0.06)]; });
-    let flatLow = low; let h: number[] = [];
-    // Steht die Kamera schräg oder schief, steigt der Boden im Bild an. Die Neigung kommt aus den Bildern mit Bodenkontakt.
-    for (let round = 0; round < 3; round++) {
-      const g = level(flatLow); h = all((i) => (g[i] - flatLow[i]) / leg);
-      const on = ax.map((_, i) => i).filter((i) => i > 0 && h[i] < 0.09 && ax[i] < ax[i - 1]); if (on.length < 6 || round === 2) break;
-      const mx = mean(on.map((i) => ax[i])); const my = mean(on.map((i) => low[i])); const vx = on.reduce((t, i) => t + (ax[i] - mx) ** 2, 0);
-      const slope = Math.max(-0.35, Math.min(0.35, on.reduce((t, i) => t + (ax[i] - mx) * (low[i] - my), 0) / (vx || 1))); flatLow = low.map((y, i) => y - slope * ax[i]);
-    }
+    const lift = (low: number[]) => { const g = level(low); return all((i) => (g[i] - low[i]) / leg); };
+    // Der Fersenpunkt liegt höher am Schuh als der Zehenpunkt. Gemeinsam gemessen käme ein Fersenaufsatz zu spät.
+    const heel = lift(Y[29 + s]); const toe = lift(Y[31 + s]); const h = all((i) => Math.min(heel[i], toe[i]));
     const thr = 0.045; const out: { on: number; off: number }[] = [];
     const down = h.map((v) => v <= thr);
     // Kein Fuß hebt ab und landet binnen 0,16 s wieder: kurze Lücken sind Erkennungsfehler durch das andere Bein.
     for (let i = 1, last = -1; i < n; i++) if (down[i]) { if (last >= 0 && i - last > 1 && i - last <= 0.16 * fps && Math.abs(ax[i] - ax[last]) < leg * 0.5) down.fill(true, last, i); last = i; }
     for (let a = 0; a < n; a++) {
       if (!down[a]) continue; let b = a; while (b < n - 1 && down[b + 1]) b++;
-      const start = a; a = b;
+      let start = a; a = b;
+      // Solange der Fuß noch nach vorn schwingt, steht er nicht, auch wenn die Zehen den Boden streifen.
+      while (start < b && ax[start + 1] > ax[start]) start++;
       // Ein echter Kontakt beginnt vor der Hüfte und endet dahinter.
       if (!(ax[start] > -leg * 0.05 && ax[b] < -leg * 0.05)) continue;
       if (start < 2 || b > n - 3) continue;
       // Der Fuß ist an der Schwelle noch knapp in der Luft: mit seinem Tempo bis zum Boden weiterrechnen, höchstens 25 ms.
-      const cut = (k: number, d: 1 | -1) => {
-        const o = k + d; const cross = h[o] > h[k] ? k + (d * (thr - h[k])) / (h[o] - h[k]) : k; let far = o; while (h[far] < thr * 2 && h[far + d] !== undefined && Math.abs(far - k) < 0.06 * fps) far += d;
-        const v = (h[far] - h[k]) / Math.abs(far - k); return cross - d * Math.min((thr * 0.7) / Math.max(v, 1e-6), 0.025 * fps);
-      };
-      const on = cut(start, -1); const off = cut(b, 1); if (off - on > T * 0.1 && off - on < T * 0.75) out.push({ on, off });
+      let on = start; const o = start - 1;
+      if (h[o] > thr) { let far = o; while (h[far] < thr * 2 && far > 0 && start - far < 0.06 * fps) far--; on = o + (h[o] - thr) / (h[o] - h[start]) + Math.min((thr * 0.7 * (start - far)) / Math.max(h[far] - h[start], 1e-6), 0.025 * fps); }
+      // Am Boden wandert der Fuß so schnell nach hinten wie der Boden. Beim Heranschweben ist er noch langsamer.
+      // Das gilt auch, wenn die Kamera mitläuft und wackelt.
+      const back = (i: number) => ax[i] - ax[i + 1]; const len = b - start; const full = median(Array.from({ length: Math.max(1, Math.round(len * 0.5)) }, (_, k) => back(start + Math.round(len * 0.3) + k)));
+      let k = start; while (k < b && back(k) < full * 0.5) k++;
+      const before = k > 0 ? back(k - 1) : full; if (k > start || before < full * 0.5) on = Math.max(on, k - 0.5 + (full * 0.5 - before) / (back(k) - before || 1));
+      // Beim Abrollen steigt der Zehenpunkt schon, während die Schuhspitze noch steht.
+      let end = b; while (end < n - 2 && toe[end + 1] <= 0.075) end++; const off = end + Math.min(1, Math.max(0, (0.075 - toe[end]) / (toe[end + 1] - toe[end] || 1)));
+      if (off - on > T * 0.1 && off - on < T * 0.75) out.push({ on, off });
     }
     return out;
   };
@@ -188,6 +200,7 @@ export function measure(input: PoseFrame[], opt: { heightCm: number | null; slow
   const whole = (v: number[]) => mean(v.slice(0, Math.round(strides * T)));
   // Der Drehpunkt für das Standbild: ein Kontakt möglichst in der Mitte des Ausschnitts
   const k = mine.reduce((b, c, i) => (Math.abs(c.on - n / 2) < Math.abs(mine[b].on - n / 2) ? i : b), 0);
+  const held = { land: Math.round(mine[k].on), mid: flex[k], push: Math.round(mine[k].off) }; const put = (i: number): Pt[] => X.map((x, j) => [x[i], Y[j][i], frames[i].p?.[j][2] ?? 0]);
   return {
     values: {
       cadence: ok(120 / (T * dt), 0),
@@ -204,6 +217,6 @@ export function measure(input: PoseFrame[], opt: { heightCm: number | null; slow
     },
     fps: Math.round(fps), slow: opt.slow, strides, speed: opt.speed,
     turn: ok(turn, 2) ?? 0,
-    side: near ? 'right' : 'left', dir, at: { land: start + Math.round(mine[k].on), mid: start + flex[k], push: start + Math.round(mine[k].off) },
+    side: near ? 'right' : 'left', dir, at: { land: start + held.land, mid: start + held.mid, push: start + held.push }, points: { land: put(held.land), mid: put(held.mid), push: put(held.push) },
   };
 }

@@ -54,7 +54,8 @@ export const GROUPS: [Spec['group'], string][] = [['takt', 'Rhythmus'], ['landen
 
 /** Frequenz und Kontaktzeit hängen vom Tempo ab. Ohne Angabe gelten Werte für etwa 10,5 km/h. */
 export function range(m: Metric, speed: number | null): Pick<Spec, 'good' | 'outer'> {
-  const s = SPEC[m]; if (!speed || (m !== 'cadence' && m !== 'contact')) return s;
+  const s = SPEC[m]; if (!speed && m === 'cadence') return { good: [s.good[0], 196], outer: [s.outer[0], 220] }; // Ohne Tempo ist ein schneller Takt kein Fehler.
+  if (!speed || (m !== 'cadence' && m !== 'contact')) return s;
   const v = Math.max(6, Math.min(20, speed)) - 10.5; const d = Math.round(m === 'cadence' ? v * 2 : v * -12);
   return { good: [s.good[0] + d, s.good[1] + d], outer: [s.outer[0] + d, s.outer[1] + d] };
 }
@@ -65,9 +66,12 @@ export function score(m: Metric, v: number, speed: number | null): number {
   return 5 - 4 * Math.min(1, v < a ? (a - v) / (a - lo) : (v - b) / (hi - b));
 }
 export type Rated = { m: Metric; v: number; score: number; tip: Tip | null };
+/** Wer schon schnelle Schritte macht, soll sie nicht noch schneller machen. */
+const QUICK = 'Lauf 4 × 1 Minute mit gleichem Takt, aber kürzerem Griff nach vorn: Zieh den Fuß vor der Landung aktiv unter die Hüfte zurück. Davor 3 × 20 m Kniehebelauf mit Landung direkt unter dem Körper.';
 export function rate(g: GaitResult): Rated[] {
+  const quick = (g.values.cadence ?? 0) >= range('cadence', g.speed).good[1] - 14; const fit = (t: Tip | null) => (t && quick && t.drill.includes('5 % mehr Schritte') ? { ...t, drill: QUICK } : t);
   return METRICS.flatMap((m) => { const v = g.values[m]; if (v === null || (m === 'contact' && g.fps < MIN_FPS)) return [];
-    const s = score(m, v, g.speed); return [{ m, v, score: s, tip: s < 4.5 ? (v < range(m, g.speed).good[0] ? SPEC[m].low : SPEC[m].high) ?? null : null }]; });
+    const s = score(m, v, g.speed); return [{ m, v, score: s, tip: s < 4.5 ? fit((v < range(m, g.speed).good[0] ? SPEC[m].low : SPEC[m].high) ?? null) : null }]; });
 }
 const weigh = (l: [number, number][]) => { const w = l.reduce((t, x) => t + x[1], 0); return w ? l.reduce((t, x) => t + x[0] * x[1], 0) / w : 0; };
 export const total = (r: Rated[]) => Math.round(weigh(r.map((x) => [x.score, SPEC[x.m].weight])) * 10) / 10;
