@@ -1,3 +1,4 @@
+import type { Gait } from './gait.ts';
 import type { Kitchen } from './kitchen.ts';
 export type Sport = 'swim' | 'bike' | 'run' | 'strength' | 'other';
 export type PlanSport = Exclude<Sport, 'other'>;
@@ -115,6 +116,8 @@ export interface ProfileData {
   kitchen: Kitchen;
   profile: Profile; races: Race[]; sessions: Session[]; weeks: PlanWeek[];
   activities: Activity[]; weights: Weight[]; blocks: Block[]; shifts: Shift[];
+  /** Laufstil-Analysen, neueste zuerst */
+  gaits: Gait[];
   connection: Connection | null; intervals: Link | null; adaptation: Adaptation; calendar_synced: string | null;
 }
 export interface ProfileSummary {

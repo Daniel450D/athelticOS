@@ -10,6 +10,7 @@ import { buildSteps, softTitle } from '../shared/workouts.ts';
 import type { Activity, ActivityInput, Block, Connection, Link, Profile, ProfileData, ProfileSummary, Race, Session, Shift, Weight } from '../shared/types.ts';
 import { GarminError, isTokens, normalizeActivity, normalizeWeight, pull, type GarminTokens } from './garmin.ts';
 import { readRoster, VisionError, type Vision } from './roster.ts';
+import { METRICS, MOMENTS, type Gait, type Metric, type Moment } from '../shared/gait.ts';
 import { check, IcuError, remove, upsert } from './intervals.ts';
 
 const SCHEMA = `
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS pushed (profile_id TEXT NOT NULL, id TEXT NOT NULL, d
 CREATE TABLE IF NOT EXISTS kitchen (week TEXT PRIMARY KEY, days TEXT NOT NULL, bought TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS shifts (profile_id TEXT NOT NULL, date TEXT NOT NULL, start TEXT, end TEXT, PRIMARY KEY (profile_id, date));
 CREATE TABLE IF NOT EXISTS photos (profile_id TEXT PRIMARY KEY, version TEXT NOT NULL, jpeg BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS gaits (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, date TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL, jpeg BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pairings (code TEXT PRIMARY KEY, profile_id TEXT NOT NULL, expires INTEGER NOT NULL);
 `;
 
@@ -48,6 +50,7 @@ const COOKIE = 'aos';
 const PBKDF2_ROUNDS = 25_000; // passt ins CPU-Budget des kostenlosen Tarifs
 const MAX_BODY = 4_000_000;
 const MAX_PHOTO = 600_000;
+const MAX_GAITS = 40;
 
 class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 const bad = (m: string): never => { throw new HttpError(400, m); };
@@ -183,6 +186,13 @@ export class FamilyStore extends DurableObject {
       else if (m === 'DELETE') this.run('DELETE FROM photos WHERE profile_id = ?', id);
       else throw new HttpError(405, 'Nicht erlaubt.');
       return json({ ok: true });
+    }
+    if (sub === 'gaits') {
+      if (m === 'GET' && subId) return this.gaitImage(id, subId);
+      if (m === 'POST') this.saveGait(id, body);
+      else if (m === 'DELETE' && subId) this.run('DELETE FROM gaits WHERE id = ? AND profile_id = ?', subId, id);
+      else throw new HttpError(404, 'Nicht gefunden.');
+      return json(this.data(p));
     }
     if (sub === 'races') {
       if (m === 'POST') this.saveRace(p, crypto.randomUUID(), body);
@@ -343,7 +353,7 @@ export class FamilyStore extends DurableObject {
     this.replan(this.profile(p.id));
   }
   private deleteProfile(id: string) {
-    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed', 'photos', 'shifts']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
+    for (const t of ['weights', 'races', 'sessions', 'activities', 'blocks', 'connections', 'pairings', 'intervals', 'pushed', 'photos', 'shifts', 'gaits']) this.run(`DELETE FROM ${t} WHERE profile_id = ?`, id);
     this.run('DELETE FROM profiles WHERE id = ?', id);
   }
 
@@ -354,11 +364,33 @@ export class FamilyStore extends DurableObject {
     const headers = { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache', ETag: `"${p.version}"`, 'X-Content-Type-Options': 'nosniff' };
     return req.headers.get('If-None-Match')?.includes(p.version) ? new Response(null, { status: 304, headers }) : new Response(p.jpeg, { headers });
   }
-  private savePhoto(id: string, v: unknown) {
+  private readJpeg(v: unknown): ArrayBuffer {
     let bytes = new Uint8Array();
     if (typeof v === 'string' && v.length < MAX_PHOTO * 1.4) try { bytes = Uint8Array.from(atob(v), (c) => c.charCodeAt(0)); } catch { /* unten gemeldet */ }
     if (bytes.length > MAX_PHOTO || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) bad('Dieses Foto lässt sich nicht speichern.');
-    this.run('INSERT INTO photos VALUES (?, ?, ?) ON CONFLICT (profile_id) DO UPDATE SET version = excluded.version, jpeg = excluded.jpeg', id, random(8), bytes.buffer);
+    return bytes.buffer;
+  }
+
+  // ---------- Laufstil ----------
+  /** Das Video bleibt auf dem Gerät. Hier landen nur die Messwerte und drei Standbilder. */
+  private saveGait(id: string, b: any) {
+    const r = b.result; if (!r || typeof r !== 'object' || !r.values || !b.joints) bad('Ungültige Analyse.');
+    const values = Object.fromEntries(METRICS.map((k) => [k, optNumber(r.values[k], -400, 2000, 'Ein Messwert')])) as Record<Metric, number | null>;
+    const joints = Object.fromEntries(MOMENTS.map((k) => { const l = b.joints[k]; if (!Array.isArray(l) || l.length !== 9) bad('Ungültige Analyse.');
+      return [k, l.map((q: any) => [number(q?.[0], -2, 3, 'Ein Punkt'), number(q?.[1], -2, 3, 'Ein Punkt')])]; })) as Record<Moment, [number, number][]>;
+    const data: Omit<Gait, 'id' | 'date'> = { values, joints, fps: number(r.fps, 1, 2000, 'Die Bildrate'), slow: number(r.slow, 0.1, 64, 'Die Zeitlupe'), strides: number(r.strides, 1, 200, 'Die Schritte'),
+      turn: number(r.turn, 0, 20, 'Der Blickwinkel'), speed: optNumber(r.speed, 4, 30, 'Das Tempo') };
+    this.run('INSERT INTO gaits VALUES (?,?,?,?,?,?)', crypto.randomUUID(), id, this.today(), Date.now(), JSON.stringify(data), this.readJpeg(b.image));
+    this.run('DELETE FROM gaits WHERE profile_id = ? AND id NOT IN (SELECT id FROM gaits WHERE profile_id = ? ORDER BY at DESC LIMIT ?)', id, id, MAX_GAITS);
+  }
+  private gaitImage(profile: string, id: string): Response {
+    const g = this.one<{ jpeg: ArrayBuffer }>('SELECT jpeg FROM gaits WHERE id = ? AND profile_id = ?', id, profile);
+    if (!g) throw new HttpError(404, 'Dieses Bild gibt es nicht mehr.');
+    return new Response(g.jpeg, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' } });
+  }
+  private savePhoto(id: string, v: unknown) {
+    const jpeg = this.readJpeg(v);
+    this.run('INSERT INTO photos VALUES (?, ?, ?) ON CONFLICT (profile_id) DO UPDATE SET version = excluded.version, jpeg = excluded.jpeg', id, random(8), jpeg);
   }
 
   private sessions(where: string, ...p: unknown[]): Session[] {
@@ -386,6 +418,7 @@ export class FamilyStore extends DurableObject {
       blocks: this.all<Block>('SELECT id, date, label, source FROM blocks WHERE profile_id = ? AND date >= ? ORDER BY date', p.id, monday(today)),
       connection: this.one<Connection>('SELECT provider, status, last_sync, message FROM connections WHERE profile_id = ?', p.id),
       intervals: this.one<Link>('SELECT status, last_sync, message, (SELECT count(*) FROM pushed WHERE profile_id = i.profile_id AND date >= ?) AS sent FROM intervals i WHERE profile_id = ?', today, p.id),
+      gaits: this.all<{ id: string; date: string; data: string }>('SELECT id, date, data FROM gaits WHERE profile_id = ? ORDER BY at DESC', p.id).map(({ data, ...g }) => ({ ...JSON.parse(data), ...g })),
       calendar_synced: this.one<{ calendar_synced: string | null }>('SELECT calendar_synced FROM profiles WHERE id = ?', p.id)!.calendar_synced,
     };
   }
@@ -762,6 +795,7 @@ export class FamilyStore extends DurableObject {
     const out: Record<string, unknown> = { exported: new Date().toISOString() };
     // Ohne Passwort, Anmeldungen und Zugänge zu Garmin und Intervals.icu
     for (const t of ['profiles', 'weights', 'races', 'sessions', 'activities', 'blocks', 'shifts', 'kitchen']) out[t] = this.all(`SELECT * FROM ${t}`);
+    out.gaits = this.all('SELECT id, profile_id, date, data FROM gaits');
     return json(out, 200, { 'Content-Disposition': `attachment; filename="athleten-os-${this.today()}.json"` });
   }
 }

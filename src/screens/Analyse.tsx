@@ -4,6 +4,7 @@ import { fmtDuration, fmtNum, formCurve, insights, weeklyVolume } from '../../sh
 import { SPORT_NAME, SPORTS, type Sport } from '../../shared/types.ts';
 import { MUSCLE_NAME, muscleHours, muscleLevels, LEVELS, type Muscle } from '../../shared/muscles.ts';
 import { Big, Card, Count, Headline, MuscleMap } from '../ui/glass.tsx';
+import { StrideCard } from './Stride.tsx';
 import { FormChart, VolumeChart } from '../ui/charts.tsx';
 import { color, Seg, useData } from '../ui/kit.tsx';
 
@@ -14,7 +15,7 @@ export function Analyse() {
   const vol = useMemo(() => weeklyVolume(acts, today, weeks), [acts, today, weeks]);
   const form = useMemo(() => formCurve(acts, data.profile, today, weeks * 7), [acts, data.profile, today, weeks]);
   const tips = useMemo(() => insights(acts, data.profile, today), [acts, data.profile, today]);
-  if (!acts.length) return <><Headline over="Analyse" a="Noch keine Trainings." b="Verbinde deine Daten." /><div className="panel stack"><p className="soft">Verbinde Garmin, dann erscheinen hier Umfang, Form und alle Einheiten der letzten Monate. Zwift-Fahrten kommen über Garmin mit oder als Datei.</p><button className="btn main" onClick={openSettings}>Daten verbinden</button></div></>;
+  if (!acts.length) return <><Headline over="Analyse" a="Noch keine Trainings." b="Verbinde deine Daten." /><div className="panel stack"><p className="soft">Verbinde Garmin, dann erscheinen hier Umfang, Form und alle Einheiten der letzten Monate. Zwift-Fahrten kommen über Garmin mit oder als Datei.</p><button className="btn main" onClick={openSettings}>Daten verbinden</button></div><div style={{ marginTop: 12 }}><StrideCard /></div></>;
   const inR = acts.filter((a) => a.date >= from);
   const list = inR.filter((a) => sport === 'all' || a.sport === sport);
   const planned = data.sessions.filter((s) => s.date >= from && s.date >= data.profile.cycle_start && s.date < today && s.slot !== 'race'); const done = planned.filter((s) => s.status === 'done').length;
@@ -34,6 +35,7 @@ export function Analyse() {
           <div><Big>{MUSCLE_NAME[strong]}</Big><p className="soft">am stärksten belastet</p></div><MuscleMap levels={ml} />
           <div className="legend">{LEVELS.slice(1).map((l) => <span key={l.name} style={{ '--c': l.color } as React.CSSProperties}><i />{l.name}</span>)}</div></Card>
         {form.length > 13 && cur && <Card wide title="Fitness und Ermüdung" foot={diffDays(first, today) < 60 ? 'Die Werte sind erst nach etwa sechs Wochen Daten aussagekräftig.' : 'Berechnet aus Dauer und Leistung oder Puls.'}><Big unit="Fitness"><Count v={cur.fitness} /></Big><FormChart days={form} /></Card>}
+        <StrideCard />
         <Card title="Garmin Connect" pill={data.connection ? (data.connection.status === 'ok' ? 'Live' : 'Gestört') : 'Offen'} live={data.connection?.status === 'ok'} foot={`Erstes Training: ${fmtDay(first)} ${first.slice(0, 4)}`}><Big unit="Tage mit Daten"><Count v={new Set(acts.map((a) => a.date)).size} /></Big></Card>
         <Card title="Zwift" pill={zwift.length ? 'Verbunden' : 'Offen'} live={zwift.length > 0} foot={zwift.length ? `${zwift.length} Einheiten, zuletzt ${fmtDay(zwift[0].date)}` : 'Kommt über Garmin oder als FIT-Datei.'}><Big unit="km"><Count v={zwift.reduce((t, a) => t + (a.meters ?? 0), 0) / 1000} /></Big></Card>
       </div>

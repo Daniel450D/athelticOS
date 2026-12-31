@@ -12,13 +12,14 @@ import { People } from './screens/People.tsx';
 import { Today } from './screens/Today.tsx';
 import { Plan } from './screens/Plan.tsx';
 import { Analyse } from './screens/Analyse.tsx';
+import { Stride } from './screens/Stride.tsx';
 import { Body } from './screens/Body.tsx';
 import { Races } from './screens/Races.tsx';
 import { SessionSheet } from './screens/SessionSheet.tsx';
 import { Settings } from './screens/Settings.tsx';
 
 const TABS: [string, string, keyof typeof Icon][] = [['heute', 'Heute', 'today'], ['plan', 'Plan', 'plan'], ['analyse', 'Analyse', 'chart'], ['koerper', 'Körper', 'body'], ['ziele', 'Ziele', 'goal']];
-const SCREENS: Record<string, () => React.ReactNode> = { heute: Today, plan: Plan, analyse: Analyse, koerper: Body, ziele: Races };
+const SCREENS: Record<string, () => React.ReactNode> = { heute: Today, plan: Plan, analyse: Analyse, laufstil: Stride, koerper: Body, ziele: Races };
 const parse = () => { const [, id = '', tab = 'heute'] = location.hash.split('/'); return { id, tab: SCREENS[tab] ? tab : 'heute' }; };
 
 export function App() {
@@ -100,12 +101,12 @@ function Profile({ id, tab, onAuthLost }: { id: string; tab: string; onAuthLost:
 
   if (fail) return <main className="gate"><h1>Das hat nicht geklappt</h1><p className="soft">{fail}</p><button className="btn main" onClick={() => refresh()}>Noch einmal versuchen</button><button className="btn line" onClick={leave}>Zur Auswahl</button></main>;
   if (!data) return <main className="gate" aria-busy="true"><p className="soft" style={{ textAlign: 'center' }}>Dein Plan wird geladen …</p></main>;
-  const Screen = SCREENS[shown]; const go = (t: string) => { location.hash = `/${id}/${t}`; };
+  const Screen = SCREENS[shown]; const dock = tab === 'laufstil' ? 'analyse' : tab; const go = (t: string) => { location.hash = `/${id}/${t}`; };
   return (
     <DataCtx.Provider value={{ data, today, send, setData, toast, go, leave, openSession: setOpen, openSettings: () => setSettings(true) }}>
       <main className={shown === tab ? 'shell' : 'shell leaving'} key={shown}><Screen /></main>
       <nav className="tabs" aria-label="Bereiche">
-        {TABS.map(([t, l, i]) => <button key={t} aria-current={t === tab ? 'page' : undefined} onClick={() => (t === tab ? scrollTo({ top: 0, behavior: 'smooth' }) : go(t))}>{t === tab && <motion.span layoutId="pill" className="pill" />}<I n={i} size={21} />{t === tab ? l : <span className="sr">{l}</span>}</button>)}
+        {TABS.map(([t, l, i]) => <button key={t} aria-current={t === dock ? 'page' : undefined} onClick={() => (t === tab ? scrollTo({ top: 0, behavior: 'smooth' }) : go(t))}>{t === dock && <motion.span layoutId="pill" className="pill" />}<I n={i} size={21} />{t === dock ? l : <span className="sr">{l}</span>}</button>)}
       </nav>
       <SessionSheet session={open} onClose={() => setOpen(null)} />
       <Settings open={settings} onClose={() => setSettings(false)} onLogout={async () => { try { await call('POST', 'logout'); onAuthLost(); } catch (e) { toast((e as Error).message); } }} />

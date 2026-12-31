@@ -12,6 +12,7 @@
   "dependencies": {
     "@fontsource-variable/geist": "^6.0.1",
     "@garmin/fitsdk": "^21.223.0",
+    "@mediapipe/tasks-vision": "^1.5.0",
     "ical.js": "^2.2.1",
     "motion": "^15.0.3",
     "react": "^19.3.1",

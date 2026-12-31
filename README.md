@@ -45,6 +45,15 @@ Dieses Repository ist öffentlich und enthält nur Code. Alle Trainings- und Gew
 
 Die Logik steht in `shared/planner.ts`, die Einheiten in `shared/workouts.ts`, die Ernährung in `shared/fuel.ts`, die Beispielgerichte in `shared/dishes.ts`. Die Hinweise ersetzen keine ärztliche Beratung.
 
+## Laufstil-Analyse
+
+*Analyse → Laufstil* misst Haltung und Schritte in einem Seitenvideo. Das Video bleibt auf dem Gerät: [MediaPipe Pose](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker) läuft im Browser, Modell (`src/assets`, Apache 2.0) und Rechenkern kommen vom eigenen Worker. Gespeichert werden Messwerte und drei Standbilder hinter dem Familienpasswort.
+
+- `shared/gait.ts` rechnet aus den Gelenkpunkten Schrittfrequenz, Bodenzeit, Winkel und Abstände. `tests/gait.test.ts` prüft das an einem gerechneten Läufer mit bekannten Werten.
+- `shared/stride.ts` enthält Zielbereiche, Bewertung, Übungen und Quellen. `src/lib/pose.ts` liest das Video Bild für Bild und erkennt Zeitlupen an der Schrittfrequenz.
+- Steht die Kamera zu schräg oder sind die Füße unsicher zu erkennen, fehlen die betroffenen Werte absichtlich.
+- Die Sicherheitsregeln in `public/_headers` sperren auch die Nutzungsstatistik, die MediaPipe sonst an Google schickt.
+
 ## Entwicklung
 
 ```bash
